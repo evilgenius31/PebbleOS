@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 #include <pbl/logging/logging.h>
-#include <pbl/services/compositor/compositor.h>
+#include <pebble/services/compositor/compositor.h>
 
 #include <applib/ui/recognizer/recognizer.h>
 #include <applib/ui/recognizer/recognizer_list.h>
