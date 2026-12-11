@@ -1,12 +1,12 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include <pbl/drivers/rtc.h>
+#include <pbl/kernel/time.h>
 
 #include <applib/ui/layer.h>
 #include <applib/ui/recognizer/recognizer_manager.h>
 #include <applib/ui/window.h>
-#include <clar.h>
+#include <pbl_test.h>
 #include <shell/normal/watchface.h>
 
 // Fakes
@@ -58,7 +58,7 @@ static void prv_event(TouchEventType type, int16_t x, int16_t y, bool gated) {
 }
 
 static void prv_advance_ms(uint32_t ms) {
-  fake_rtc_increment_ticks((RtcTicks)ms * RTC_TICKS_HZ / PBL_MSEC_PER_SEC);
+  fake_rtc_increment_ticks((uint64_t)ms * PBL_TICK_HZ / PBL_MSEC_PER_SEC);
 }
 
 // A fast, straight horizontal flick; the gate latch rides on every event as the kernel stamps it.
@@ -79,27 +79,27 @@ static void prv_swipe(int16_t sx, int16_t ex, int16_t y) {
 
 // ---------------------------------------------------------------------------------------------
 
-void test_watchface_touch__initialize(void) {
+PBL_TEST_SETUP(watchface_touch) {
   fake_rtc_init(0, 0);
   s_animating = false;
   s_launch_count = 0;
   watchface_touch_reset();
 }
 
-void test_watchface_touch__cleanup(void) {
+PBL_TEST_TEARDOWN(watchface_touch) {
 }
 
-void test_watchface_touch__right_to_left_opens_launcher(void) {
+PBL_TEST(watchface_touch, right_to_left_opens_launcher) {
   prv_swipe(150, 50, 100);
-  cl_assert_equal_i(s_launch_count, 1);
+  pbl_test_assert_eq(s_launch_count, 1);
 }
 
-void test_watchface_touch__left_to_right_ignored(void) {
+PBL_TEST(watchface_touch, left_to_right_ignored) {
   prv_swipe(50, 150, 100);
-  cl_assert_equal_i(s_launch_count, 0);
+  pbl_test_assert_eq(s_launch_count, 0);
 }
 
-void test_watchface_touch__vertical_swipes_ignored(void) {
+PBL_TEST(watchface_touch, vertical_swipes_ignored) {
   prv_event(TouchEvent_Touchdown, 100, 150, false);
   prv_advance_ms(20);
   prv_event(TouchEvent_PositionUpdate, 100, 100, false);
@@ -107,23 +107,23 @@ void test_watchface_touch__vertical_swipes_ignored(void) {
   prv_event(TouchEvent_PositionUpdate, 100, 50, false);
   prv_advance_ms(20);
   prv_event(TouchEvent_Liftoff, 100, 50, false);
-  cl_assert_equal_i(s_launch_count, 0);
+  pbl_test_assert_eq(s_launch_count, 0);
 }
 
-void test_watchface_touch__tap_ignored(void) {
+PBL_TEST(watchface_touch, tap_ignored) {
   prv_event(TouchEvent_Touchdown, 100, 100, false);
   prv_advance_ms(50);
   prv_event(TouchEvent_Liftoff, 100, 100, false);
-  cl_assert_equal_i(s_launch_count, 0);
+  pbl_test_assert_eq(s_launch_count, 0);
 }
 
-void test_watchface_touch__unarmed_swipe_ignored(void) {
+PBL_TEST(watchface_touch, unarmed_swipe_ignored) {
   // Before a wake gesture the kernel latches the whole contact as non-navigational.
   prv_swipe_gated(150, 50, 100, true);
-  cl_assert_equal_i(s_launch_count, 0);
+  pbl_test_assert_eq(s_launch_count, 0);
 }
 
-void test_watchface_touch__swipe_after_unarmed_contact(void) {
+PBL_TEST(watchface_touch, swipe_after_unarmed_contact) {
   // The double tap that wakes the watch is itself gated contact; the next swipe must still work.
   prv_event(TouchEvent_Touchdown, 100, 100, true);
   prv_event(TouchEvent_Liftoff, 100, 100, true);
@@ -132,32 +132,32 @@ void test_watchface_touch__swipe_after_unarmed_contact(void) {
   prv_event(TouchEvent_Liftoff, 100, 100, true);
   prv_advance_ms(200);
   prv_swipe(150, 50, 100);
-  cl_assert_equal_i(s_launch_count, 1);
+  pbl_test_assert_eq(s_launch_count, 1);
 }
 
-void test_watchface_touch__slow_drag_ignored(void) {
+PBL_TEST(watchface_touch, slow_drag_ignored) {
   prv_event(TouchEvent_Touchdown, 150, 100, false);
   prv_advance_ms(200);
   prv_event(TouchEvent_PositionUpdate, 100, 100, false);
   prv_advance_ms(200);
   prv_event(TouchEvent_PositionUpdate, 50, 100, false);
   prv_event(TouchEvent_Liftoff, 50, 100, false);
-  cl_assert_equal_i(s_launch_count, 0);
+  pbl_test_assert_eq(s_launch_count, 0);
 }
 
-void test_watchface_touch__dropped_while_animating(void) {
+PBL_TEST(watchface_touch, dropped_while_animating) {
   s_animating = true;
   prv_swipe(150, 50, 100);
-  cl_assert_equal_i(s_launch_count, 0);
+  pbl_test_assert_eq(s_launch_count, 0);
 }
 
-void test_watchface_touch__repeatable(void) {
+PBL_TEST(watchface_touch, repeatable) {
   prv_swipe(150, 50, 100);
   prv_swipe(150, 50, 100);
-  cl_assert_equal_i(s_launch_count, 2);
+  pbl_test_assert_eq(s_launch_count, 2);
 }
 
-void test_watchface_touch__reset_mid_gesture(void) {
+PBL_TEST(watchface_touch, reset_mid_gesture) {
   // A modal grabbing focus resets the watchface click manager (and this gesture) mid-swipe.
   prv_event(TouchEvent_Touchdown, 150, 100, false);
   prv_advance_ms(20);
@@ -165,9 +165,9 @@ void test_watchface_touch__reset_mid_gesture(void) {
   watchface_touch_reset();
   prv_event(TouchEvent_PositionUpdate, 50, 100, false);
   prv_event(TouchEvent_Liftoff, 50, 100, false);
-  cl_assert_equal_i(s_launch_count, 0);
+  pbl_test_assert_eq(s_launch_count, 0);
   // And the next swipe still works.
   prv_advance_ms(100);
   prv_swipe(150, 50, 100);
-  cl_assert_equal_i(s_launch_count, 1);
+  pbl_test_assert_eq(s_launch_count, 1);
 }
