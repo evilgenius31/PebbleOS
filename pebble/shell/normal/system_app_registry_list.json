@@ -388,7 +388,10 @@
       "id": -59,
       "enum": "WEATHER",
       "md_fn": "weather_app_get_info",
-      "color_argb8": "GColorBlueMoonARGB8"
+      "color_argb8": "GColorBlueMoonARGB8",
+      "ifdefs": [
+        "CONFIG_SERVICE_WEATHER"
+      ]
     },
     {
       "id": -95,
@@ -526,12 +529,8 @@
       "enum": "MENU_ROUND",
       "md_fn": "menu_round_app_get_info",
       "ifdefs": [
-        "CONFIG_DEMO_APP_MENU_ROUND"
-      ],
-      "target_platforms": [
-        "getafix",
-        "qemu_gabbro",
-        "native_gabbro"
+        "CONFIG_DEMO_APP_MENU_ROUND",
+        "CONFIG_PLATFORM_ROUND"
       ]
     },
     {
@@ -603,20 +602,11 @@
     },
     {
       "id": -89,
-      "enum": "HRM_DEMO",
-      "md_fn": "hrm_demo_get_app_info",
+      "enum": "HRM_TEST",
+      "md_fn": "hrm_test_get_app_info",
       "ifdefs": [
-        "CONFIG_DEMO_APP_HRM_DEMO",
-        "CONFIG_HRM"
-      ]
-    },
-    {
-      "id": -193,
-      "enum": "SPO2_TEST",
-      "md_fn": "spo2_test_get_app_info",
-      "ifdefs": [
-        "CONFIG_DEMO_APP_SPO2_TEST",
-        "CONFIG_HRM"
+        "CONFIG_DEMO_APP_HRM_TEST",
+        "CONFIG_SERVICE_HRM"
       ]
     },
     {
@@ -678,11 +668,6 @@
       "md_fn": "airplane_mode_toggle_get_app_info"
     },
     {
-      "id": -97,
-      "enum": "SPORTS",
-      "md_fn": "sports_app_get_info"
-    },
-    {
       "id": -32,
       "enum": "TIMELINE_FULL",
       "md_fn": "timeline_full_get_app_info"
@@ -706,14 +691,5 @@
       ]
     }
   ],
-  "resource_apps": [
-    {
-      "id": -52,
-      "enum": "GOLF",
-      "name": "Golf",
-      "uuid": "cf1e816a-9db0-4511-bbb8-f60c48ca8fac",
-      "bin_resource_id": "RESOURCE_ID_STORED_APP_GOLF",
-      "icon_resource_id": "DEFAULT_MENU_ICON"
-    }
-  ]
+  "resource_apps": []
 }

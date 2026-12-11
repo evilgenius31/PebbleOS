@@ -219,14 +219,18 @@ typedef enum {
 typedef enum {
   PLATFORM_DISPLAY_SHAPE_RECT = 0,
   PLATFORM_DISPLAY_SHAPE_ROUND = 1,
+  //! Of a flexible process built for both, which asks with platform_display_is_round()
+  PLATFORM_DISPLAY_SHAPE_ANY = 2,
 } PebblePlatformDisplayShape;
 
 //! Values of PebblePlatformInfo.display_color_depth
+//! Of a flexible process built for both, which asks with platform_display_is_color()
+#define PLATFORM_DISPLAY_COLOR_DEPTH_ANY       0
 #define PLATFORM_DISPLAY_COLOR_DEPTH_BW        1
 #define PLATFORM_DISPLAY_COLOR_DEPTH_64_COLORS 6
 
-// In the order of FEATURES in tools/pebble_sdk_platform.py. A reader ignores the bits it does not
-// know.
+// In the order of FEATURES in pebble/tools/pebble_sdk_platform.py. A reader ignores the bits it
+// does not know.
 typedef enum {
   PLATFORM_FEATURE_MICROPHONE = PBL_BIT(0),
   PLATFORM_FEATURE_SMARTSTRAP = PBL_BIT(1),
@@ -236,6 +240,7 @@ typedef enum {
   PLATFORM_FEATURE_TOUCH = PBL_BIT(5),
   PLATFORM_FEATURE_RGB_BACKLIGHT = PBL_BIT(6),
   PLATFORM_FEATURE_SPEAKER = PBL_BIT(7),
+  PLATFORM_FEATURE_BAROMETER = PBL_BIT(8),
 } PebblePlatformFeature;
 
 //! The size of the framebuffer an app draws to: that of the display it was built for when ours
@@ -245,3 +250,11 @@ GSize process_metadata_get_app_framebuffer_size(const PebbleProcessMd *md);
 //! What the platform the process was built for is like, as its binary says.
 //! @return NULL if the binary does not say: system apps, and apps of SDKs that predate the record
 const PebblePlatformInfo *process_metadata_get_platform_info(const PebbleProcessMd *md);
+
+//! Whether resources of this version are ones the process was built with. They are the one pack
+//! it was built with, or any pack of its set if it has one.
+bool process_metadata_resources_match(const PebbleProcessMd *md, const ResourceVersion *version);
+
+//! Whether a watch with these features, a bitwise OR of PebblePlatformFeature, has all a process
+//! cannot run without. Only a flexible binary says what it requires.
+bool process_metadata_has_required_features(const PebbleProcessMd *md, uint32_t features);

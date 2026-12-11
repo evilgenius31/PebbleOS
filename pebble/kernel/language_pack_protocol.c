@@ -4,13 +4,13 @@
 #include "language_pack_protocol.h"
 
 // Recovery firmware has no language packs.
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_LANGUAGE_PACK
 #include <string.h>
 
 #include <pbl/pp/protocol.h>
 #include <pbl/pp/send.h>
-#include <pbl/services/language_pack.h>
 
+#include <pebble/services/language_pack.h>
 #include <resource/language_pack.h>
 #include <shell/prefs.h>
 

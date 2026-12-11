@@ -1,6 +1,7 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -11,9 +12,6 @@
 #include <pbl/kernel/time.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/app_cache.h>
-#include <pbl/services/process_management/app_file.h>
-#include <pbl/services/process_management/app_storage.h>
 #include <pbl/settings/settings.h>
 #include <pbl/util/list.h>
 #include <pbl/util/math.h>
@@ -21,12 +19,14 @@
 
 #include <kernel/events.h>
 #include <kernel/pebble_tasks.h>
+#include <pebble/services/app_cache.h>
+#include <pebble/services/process_management/app_file.h>
+#include <pebble/services/process_management/app_storage.h>
 #include <process_management/app_manager.h>
 #include <process_management/worker_manager.h>
 #include <shell/normal/quick_launch.h>
 #include <shell/normal/watchface.h>
 #include <shell/prefs.h>
-#include <system/status_errno.h>
 
 PBL_LOG_MODULE_DEFINE(service_app_cache, CONFIG_SERVICE_APP_CACHE_LOG_LEVEL);
 
@@ -66,8 +66,8 @@ PBL_LOG_MODULE_DEFINE(service_app_cache, CONFIG_SERVICE_APP_CACHE_LOG_LEVEL);
 // 8 quick launch apps, 1 default watchface, 1 default worker
 #define DO_NOT_EVICT_LIST_SIZE (10)
 
-// the running app and worker
-#define NEVER_EVICT_LIST_SIZE (2)
+// the running app, running worker, and an optional newly added entry
+#define NEVER_EVICT_LIST_SIZE (3)
 
 static PBL_MUTEX_DEFINE(s_app_cache_mutex);
 
@@ -103,8 +103,8 @@ typedef struct {
 //! 2. Each launch earns the app a day of grace, up to LAUNCH_BONUS_MAX_LAUNCHES, so an app used
 //!    regularly outlives one installed more recently but never opened.
 static uint32_t prv_calculate_priority(AppCacheEntry *entry) {
-  const uint32_t last_used = (uint32_t)MAX(entry->last_launch, entry->install_date);
-  const uint32_t launches = MIN(entry->launch_count, LAUNCH_BONUS_MAX_LAUNCHES);
+  const uint32_t last_used = (uint32_t)PBL_MAX(entry->last_launch, entry->install_date);
+  const uint32_t launches = PBL_MIN(entry->launch_count, LAUNCH_BONUS_MAX_LAUNCHES);
   return last_used + (launches * LAUNCH_BONUS_PER_LAUNCH_S);
 }
 
@@ -146,8 +146,11 @@ static void prv_trim_top_priorities(EvictListNode **list_node, uint32_t *bytes_i
   *list_node = node;
 }
 
+static int prv_free_up_space(uint32_t bytes_needed, AppInstallId protect_id);
+
 //! Check if we need to free up some space in the cache. If so, do it.
 static void prv_cleanup_app_cache_if_needed(void *data) {
+  const AppInstallId protect_id = (AppInstallId)(intptr_t)data;
   struct pbl_fs_statvfs stat;
   if (pbl_fs_statvfs("/", &stat) < 0) {
     return;
@@ -159,7 +162,7 @@ static void prv_cleanup_app_cache_if_needed(void *data) {
     const uint32_t to_free = (APP_SPACE_BUFFER - pfs_space);
     PBL_LOG_DBG("Cache OOS: Need to free %" PRIu32 " bytes, PFS avail space: %" PRIu32 "", to_free,
                 pfs_space);
-    app_cache_free_up_space(to_free);
+    prv_free_up_space(to_free, protect_id);
   }
 }
 
@@ -272,7 +275,7 @@ static bool prv_each_free_up_space(struct pbl_settings_file *file, struct pbl_se
   *node = (EvictListNode){
     .id = id,
     .size = entry.total_size,
-    .priority = MAX(priority, prv_calculate_priority(&entry)),
+    .priority = PBL_MAX(priority, prv_calculate_priority(&entry)),
   };
 
   data->list = (EvictListNode *)list_sorted_add((ListNode *)data->list, (ListNode *)node,
@@ -292,26 +295,26 @@ static bool prv_each_free_up_space(struct pbl_settings_file *file, struct pbl_se
 
 //! Updates metadata within the cache entry for the given AppInstallId. Will update such fields as
 //! launch count, last launch, and priority
-status_t app_cache_app_launched(AppInstallId app_id) {
-  status_t rv;
+int app_cache_app_launched(AppInstallId app_id) {
+  int rv;
   pbl_mutex_lock(&s_app_cache_mutex, PBL_FOREVER);
   {
     struct pbl_settings_file file;
-    rv = status_from_errno(pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE));
-    if (rv != S_SUCCESS) {
+    rv = pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE);
+    if (rv < 0) {
       goto unlock;
     }
 
     AppCacheEntry entry = {};
-    rv = status_from_errno(pbl_settings_get(&file, (uint8_t *)&app_id, sizeof(AppInstallId),
-                                            (uint8_t *)&entry, sizeof(AppCacheEntry)));
+    rv = pbl_settings_get(&file, (uint8_t *)&app_id, sizeof(AppInstallId), (uint8_t *)&entry,
+                          sizeof(AppCacheEntry));
 
-    if (rv == S_SUCCESS) {
+    if (rv == 0) {
       entry.last_launch = pbl_realtime();
       entry.launch_count += 1;
 
-      rv = status_from_errno(pbl_settings_set(&file, (uint8_t *)&app_id, sizeof(AppInstallId),
-                                              (uint8_t *)&entry, sizeof(AppCacheEntry)));
+      rv = pbl_settings_set(&file, (uint8_t *)&app_id, sizeof(AppInstallId), (uint8_t *)&entry,
+                            sizeof(AppCacheEntry));
     } else {
       app_storage_delete_app(app_id);
       pbl_settings_delete(&file, (uint8_t *)&app_id, sizeof(AppInstallId));
@@ -325,18 +328,18 @@ unlock:
 }
 
 //! Asks the app cache to remove 'bytes_needed' bytes of application binaries to free up space
-//! for other things.
-status_t app_cache_free_up_space(uint32_t bytes_needed) {
+//! for other things, while protecting @p protect_id from eviction.
+static int prv_free_up_space(uint32_t bytes_needed, AppInstallId protect_id) {
   if (bytes_needed == 0) {
-    return E_INVALID_ARGUMENT;
+    return -EINVAL;
   }
 
-  status_t rv;
+  int rv;
   pbl_mutex_lock(&s_app_cache_mutex, PBL_FOREVER);
   {
     struct pbl_settings_file file;
-    rv = status_from_errno(pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE));
-    if (rv != S_SUCCESS) {
+    rv = pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE);
+    if (rv < 0) {
       goto unlock;
     }
 
@@ -361,6 +364,7 @@ status_t app_cache_free_up_space(uint32_t bytes_needed) {
       .never_evict = {
         app_manager_get_current_app_id(),
         worker_manager_get_current_worker_id(),
+        protect_id,
       },
     };
 
@@ -381,6 +385,10 @@ status_t app_cache_free_up_space(uint32_t bytes_needed) {
 unlock:
   pbl_mutex_unlock(&s_app_cache_mutex);
   return rv;
+}
+
+int app_cache_free_up_space(uint32_t bytes_needed) {
+  return prv_free_up_space(bytes_needed, INSTALL_ID_INVALID);
 }
 
 //////////////////////
@@ -419,9 +427,8 @@ static void prv_app_cache_find_and_delete_orphans(FileListEntry **resource_list)
   pbl_mutex_lock(&s_app_cache_mutex, PBL_FOREVER);
 
   struct pbl_settings_file file;
-  status_t rv =
-      status_from_errno(pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE));
-  if (rv != S_SUCCESS) {
+  int rv = pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE);
+  if (rv < 0) {
     pbl_mutex_unlock(&s_app_cache_mutex);
     return;
   }
@@ -480,13 +487,13 @@ unlock:
 }
 
 //! Adds an entry with the given AppInstallId to the cache
-status_t app_cache_add_entry(AppInstallId app_id, uint32_t total_size) {
-  status_t rv;
+int app_cache_add_entry(AppInstallId app_id, uint32_t total_size) {
+  int rv;
   pbl_mutex_lock(&s_app_cache_mutex, PBL_FOREVER);
   {
     struct pbl_settings_file file;
-    rv = status_from_errno(pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE));
-    if (rv != S_SUCCESS) {
+    rv = pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE);
+    if (rv < 0) {
       goto unlock;
     }
 
@@ -497,13 +504,13 @@ status_t app_cache_add_entry(AppInstallId app_id, uint32_t total_size) {
       .total_size = total_size,
     };
 
-    rv = status_from_errno(pbl_settings_set(&file, (uint8_t *)&app_id, sizeof(AppInstallId),
-                                            (uint8_t *)&entry, sizeof(AppCacheEntry)));
+    rv = pbl_settings_set(&file, (uint8_t *)&app_id, sizeof(AppInstallId), (uint8_t *)&entry,
+                          sizeof(AppCacheEntry));
 
     pbl_settings_close(&file);
 
     // cleanup the cache if we need to
-    pbl_sys_work_call(prv_cleanup_app_cache_if_needed, nullptr);
+    pbl_sys_work_call(prv_cleanup_app_cache_if_needed, (void *)(intptr_t)app_id);
   }
 unlock:
   pbl_mutex_unlock(&s_app_cache_mutex);
@@ -516,9 +523,8 @@ bool app_cache_entry_exists(AppInstallId app_id) {
   pbl_mutex_lock(&s_app_cache_mutex, PBL_FOREVER);
   {
     struct pbl_settings_file file;
-    status_t rv =
-        status_from_errno(pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE));
-    if (rv != S_SUCCESS) {
+    int rv = pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE);
+    if (rv < 0) {
       goto unlock;
     }
 
@@ -537,18 +543,18 @@ unlock:
 }
 
 //! Removes an entry with the given AppInstallId from the cache
-status_t app_cache_remove_entry(AppInstallId app_id) {
-  status_t rv;
+int app_cache_remove_entry(AppInstallId app_id) {
+  int rv;
   pbl_mutex_lock(&s_app_cache_mutex, PBL_FOREVER);
   {
     struct pbl_settings_file file;
-    rv = status_from_errno(pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE));
-    if (rv != S_SUCCESS) {
+    rv = pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE);
+    if (rv < 0) {
       goto unlock;
     }
 
-    rv = status_from_errno(pbl_settings_delete(&file, (uint8_t *)&app_id, sizeof(AppInstallId)));
-    if (rv == S_SUCCESS) {
+    rv = pbl_settings_delete(&file, (uint8_t *)&app_id, sizeof(AppInstallId));
+    if (rv == 0) {
       // Will delete an app from the filesystem.
       app_storage_delete_app(app_id);
     }
@@ -556,7 +562,7 @@ status_t app_cache_remove_entry(AppInstallId app_id) {
     pbl_settings_close(&file);
   }
 
-  if (rv == S_SUCCESS) {
+  if (rv == 0) {
     PebbleEvent e = {
       .type = PEBBLE_APP_CACHE_EVENT,
       .app_cache_event = {
@@ -605,9 +611,8 @@ uint32_t app_cache_get_size(void) {
   pbl_mutex_lock(&s_app_cache_mutex, PBL_FOREVER);
   {
     struct pbl_settings_file file;
-    status_t rv =
-        status_from_errno(pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE));
-    if (rv != S_SUCCESS) {
+    int rv = pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE);
+    if (rv < 0) {
       goto unlock;
     }
 
@@ -655,9 +660,8 @@ AppInstallId app_cache_get_next_eviction(void) {
   pbl_mutex_lock(&s_app_cache_mutex, PBL_FOREVER);
   {
     struct pbl_settings_file file;
-    status_t rv =
-        status_from_errno(pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE));
-    if (rv != S_SUCCESS) {
+    int rv = pbl_settings_open(&file, APP_CACHE_FILE_NAME, APP_CACHE_MAX_SIZE);
+    if (rv < 0) {
       goto unlock;
     }
 

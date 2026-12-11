@@ -5,12 +5,12 @@
 
 #include <pbl/devicetree.h>
 #include <pbl/drivers/clk/cal.h>
-#include <pbl/drivers/clk/sf32lb.h>
+#include <pbl/drivers/clk/sf32lb57_pmuc.h>
 #include <pbl/kernel/delay.h>
 #include <pbl/kernel/idle.h>
 #include <pbl/kernel/mmio.h>
 #include <pbl/kernel/time.h>
-#include <pbl/soc/sf32lb/idle.h>
+#include <pbl/soc/sifli/idle.h>
 #include <pbl/util/bits.h>
 #include <pbl/util/misc.h>
 
@@ -25,7 +25,7 @@
 #define LRC32_READY_US 1000U
 
 // The RC10CAL counter of the HPSYS RCC counts 48 MHz crystal cycles over a number of LRC10 cycles
-#define REF_HZ          48000000.0
+#define REF_HZ          48000000.0f
 #define GATE_CYCLES     CONFIG_CLK_SF32LB57_PMUC_LRC10_CAL_GATE_CYCLES
 #define PERIOD_MS       (CONFIG_CLK_SF32LB57_PMUC_LRC10_CAL_PERIOD_S * 1000U)
 #define DONE_TIMEOUT_US 2000U
@@ -34,40 +34,30 @@
 
 // The SF32LB52 LRC10 model; see the RC10K page of the clock driver documentation.
 static const struct pbl_freq_track_params s_params = {
-  .wfm = 7.2e-6,
-  .wander = 8e-6,
-  .rw = 1.1e-6,
-  .reject_sigma = 5.0,
+  .wfm = 7.2e-6f,
+  .wander = 8e-6f,
+  .rw = 1.1e-6f,
+  .reject_sigma = 5.0f,
   .max_rejects = 3U,
-};
-
-struct pbl_clk_sf32lb57_pmuc {
-  struct pbl_clk_controller ctrl;
-  uintptr_t base;
-  // HPSYS RCC, whose counter measures LRC10
-  uintptr_t rcc;
-  struct pbl_clk hxt48;
-  struct pbl_clk lxt32;
-  const struct pbl_clk_assigned *assigned;
 };
 
 static const struct pbl_clk_cal_ops s_cal_ops;
 
-static struct pbl_clk_cal s_cal = PBL_CLK_CAL_INIT(
-    &s_cal_ops, &s_params, PBL_CLK(SF32LB57_PMUC, SF32LB57_CLK_LRC10), GATE_CYCLES, PERIOD_MS);
+PBL_CLK_CAL_DEFINE(s_cal, &s_cal_ops, &s_params, PBL_CLK(SF32LB57_PMUC, SF32LB57_CLK_LRC10),
+                   GATE_CYCLES, PERIOD_MS);
 
 static uintptr_t s_rcc;
 static uint64_t s_gate_start_ms;
 
 static const struct pbl_clk_sf32lb57_pmuc *prv_pmuc(const struct pbl_clk_controller *ctrl) {
-  return container_of(ctrl, const struct pbl_clk_sf32lb57_pmuc, ctrl);
+  return PBL_CONTAINER_OF(ctrl, const struct pbl_clk_sf32lb57_pmuc, ctrl);
 }
 
 static inline uint32_t prv_cal_result(void) {
   return pbl_readl(s_rcc + SF32LB57_HPSYS_RCC_RC10CAL2_OFFSET);
 }
 
-static int prv_cal_start(struct pbl_clk_cal *cal, uint32_t cycles) {
+static int prv_cal_start(const struct pbl_clk_cal *cal, uint32_t cycles) {
   uint32_t ctrl;
   int ret;
 
@@ -95,7 +85,7 @@ static int prv_cal_start(struct pbl_clk_cal *cal, uint32_t cycles) {
   return ret;
 }
 
-static int prv_cal_finish(struct pbl_clk_cal *cal, uint32_t cycles, double *hz) {
+static int prv_cal_finish(const struct pbl_clk_cal *cal, uint32_t cycles, float *hz) {
   const uint32_t result = prv_cal_result();
   uint32_t count;
 
@@ -114,7 +104,7 @@ static int prv_cal_finish(struct pbl_clk_cal *cal, uint32_t cycles, double *hz) 
     return -EIO;
   }
 
-  *hz = REF_HZ * cycles / count;
+  *hz = REF_HZ * (float)cycles / (float)count;
 
   return 0;
 }
@@ -162,7 +152,7 @@ static int prv_get_parent(const struct pbl_clk_controller *ctrl, uint32_t id,
 
   switch (id) {
     case SF32LB57_CLK_LXT32:
-      if (pmuc->lxt32.ctrl == nullptr) {
+      if (!pbl_clk_is_connected(&pmuc->lxt32)) {
         return -ENOENT;
       }
       *parent = pmuc->lxt32;
@@ -262,9 +252,9 @@ static int prv_set_parent(const struct pbl_clk_controller *ctrl, uint32_t id,
   return 0;
 }
 
-static int prv_init(const struct pbl_device *dev) {
+int pbl_clk_sf32lb57_pmuc_init(const struct pbl_device *dev) {
   const struct pbl_clk_sf32lb57_pmuc *pmuc =
-      container_of(dev, const struct pbl_clk_sf32lb57_pmuc, ctrl.dev);
+      PBL_CONTAINER_OF(dev, const struct pbl_clk_sf32lb57_pmuc, ctrl.dev);
   int ret;
 
   // The unit itself runs from it
@@ -284,20 +274,12 @@ static int prv_init(const struct pbl_device *dev) {
   return 0;
 }
 
-static const struct pbl_clk_controller_ops s_ops = {
+const struct pbl_clk_controller_ops pbl_clk_sf32lb57_pmuc_ops = {
   .enable = prv_enable,
   .disable = prv_disable,
   .get_rate = prv_get_rate,
   .get_parent = prv_get_parent,
   .set_parent = prv_set_parent,
 };
-
-#define PBL_CLK_SF32LB57_PMUC_DEFINE(sym, _name, _base, _rcc, _hxt48, _lxt32, ...)           \
-  PBL_CLK_CONTROLLER_STATE_DEFINE(sym, SF32LB57_PMUC_NUM_CLKS);                              \
-  PBL_CLK_ASSIGNED_DEFINE(sym##_assigned, __VA_ARGS__);                                      \
-  PBL_DEVICE_INSTANCE(sym, struct pbl_clk_sf32lb57_pmuc, struct pbl_clk_controller, ctrl) {  \
-    .ctrl = PBL_CLK_CONTROLLER_INIT(sym, _name, prv_init, nullptr, &s_ops), .base = (_base), \
-    .rcc = (_rcc), .hxt48 = _hxt48, .lxt32 = _lxt32, .assigned = sym##_assigned,             \
-  }
 
 #include PBL_DT_INSTANCES(sifli_sf32lb57_pmuc_clk)

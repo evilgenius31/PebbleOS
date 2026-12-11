@@ -6,13 +6,13 @@
 #include <pbl/kernel/time.h>
 #include <pbl/kernel/types.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/imaging.h>
-#include <pbl/services/music_internal.h>
 #include <pbl/util/math.h>
 
 #include <applib/graphics/gtypes.h>
 #include <apps/system/music.h>
 #include <kernel/events.h>
+#include <pebble/services/imaging.h>
+#include <pebble/services/music_internal.h>
 
 PBL_LOG_MODULE_DEFINE(service_music, CONFIG_SERVICE_MUSIC_LOG_LEVEL);
 
@@ -125,7 +125,7 @@ void music_init(void) {
 //! sequence. Backing off mid-sequence keeps the stored string valid UTF-8, which lets the phone
 //! prefix-match the title it gets back in an album-art request exactly (see the imaging service).
 static size_t prv_utf8_crop_length(const char *src, size_t src_length) {
-  size_t cropped = MIN(MUSIC_BUFFER_LENGTH - 1, src ? src_length : 0);
+  size_t cropped = PBL_MIN(MUSIC_BUFFER_LENGTH - 1, src ? src_length : 0);
   if (src && cropped < src_length) {
     // We cut: if it landed inside a multi-byte sequence, drop the partial trailing bytes.
     while (cropped > 0 && ((uint8_t)src[cropped] & 0xC0) == 0x80) {
@@ -146,12 +146,13 @@ static void copy_and_truncate(char *dest, const char *src, size_t src_length) {
 //! @return true if the truncated form of (src, src_length) differs from the null-terminated dest.
 static bool prv_str_differs(const char *dest, const char *src, size_t src_length) {
   size_t cropped_length = prv_utf8_crop_length(src, src_length);
-  return (strlen(dest) != cropped_length) || (memcmp(dest, src, cropped_length) != 0);
+  return (strlen(dest) != cropped_length) ||
+         (cropped_length && memcmp(dest, src, cropped_length) != 0);
 }
 
 //! Free the currently-stored album art. Caller must hold the mutex.
 static void prv_free_album_art_locked(void) {
-  for (size_t i = 0; i < ARRAY_LENGTH(s_music_ctx.album_art); i++) {
+  for (size_t i = 0; i < PBL_ARRAY_SIZE(s_music_ctx.album_art); i++) {
     imaging_image_destroy(s_music_ctx.album_art[i].bitmap);
     s_music_ctx.album_art[i].bitmap = nullptr;
   }
@@ -159,7 +160,7 @@ static void prv_free_album_art_locked(void) {
 
 // Makes room for the art of another track, at the cost of the oldest one
 static void prv_retire_album_art_locked(void) {
-  const size_t last = ARRAY_LENGTH(s_music_ctx.album_art) - 1;
+  const size_t last = PBL_ARRAY_SIZE(s_music_ctx.album_art) - 1;
 
   if (!s_music_ctx.album_art[0].bitmap) {
     return;
@@ -173,7 +174,7 @@ static void prv_retire_album_art_locked(void) {
 
 // Shows the art kept of the current track, if there is any
 static bool prv_recall_album_art_locked(void) {
-  for (size_t i = 0; i < ARRAY_LENGTH(s_music_ctx.album_art); i++) {
+  for (size_t i = 0; i < PBL_ARRAY_SIZE(s_music_ctx.album_art); i++) {
     typeof(s_music_ctx.album_art[0]) art = s_music_ctx.album_art[i];
 
     if (art.bitmap && (strcmp(art.title, s_music_ctx.title) == 0) &&
@@ -339,19 +340,33 @@ void music_update_player_name(const char *player_name, size_t player_name_length
   prv_update_string_and_put_event(player_name, player_name_length, o);
 }
 
+// Per-field updates (AMS) must bump the generation like music_update_now_playing does.
+static void prv_update_track_field(const char *value, size_t value_length, char *field) {
+  pbl_mutex_lock(&s_music_ctx.mutex, PBL_FOREVER);
+  const bool track_changed = prv_str_differs(field, value, value_length);
+  if (track_changed) {
+    s_music_ctx.now_playing_generation++;
+  }
+  copy_and_truncate(field, value, value_length);
+  const bool recalled = track_changed && prv_recall_album_art_locked();
+  pbl_mutex_unlock(&s_music_ctx.mutex);
+
+  prv_put_now_playing_changed_event();
+  if (recalled) {
+    prv_put_album_art_updated_event();
+  }
+}
+
 void music_update_track_title(const char *title, size_t title_length) {
-  off_t o = offsetof(typeof(s_music_ctx), title);
-  prv_update_string_and_put_event(title, title_length, o);
+  prv_update_track_field(title, title_length, s_music_ctx.title);
 }
 
 void music_update_track_artist(const char *artist, size_t artist_length) {
-  off_t o = offsetof(typeof(s_music_ctx), artist);
-  prv_update_string_and_put_event(artist, artist_length, o);
+  prv_update_track_field(artist, artist_length, s_music_ctx.artist);
 }
 
 void music_update_track_album(const char *album, size_t album_length) {
-  off_t o = offsetof(typeof(s_music_ctx), album);
-  prv_update_string_and_put_event(album, album_length, o);
+  prv_update_track_field(album, album_length, s_music_ctx.album);
 }
 
 static void prv_put_pos_changed_event(void) {
@@ -436,7 +451,7 @@ void music_get_pos(uint32_t *track_pos_ms, uint32_t *track_length_ms) {
   const int32_t pos_ms = s_music_ctx.track_pos_ms + track_time_elapsed;
   const int32_t length_ms = s_music_ctx.track_length_ms;
 
-  *track_pos_ms = CLIP(pos_ms, 0, length_ms);
+  *track_pos_ms = PBL_CLAMP(pos_ms, 0, length_ms);
   *track_length_ms = length_ms;
 
   pbl_mutex_unlock(&s_music_ctx.mutex);
@@ -522,14 +537,6 @@ void music_command_send(MusicCommand command) {
   void (*command_send)(MusicCommand) = prv_implementation_function_for_offset(o);
   if (command_send) {
     command_send(command);
-  }
-}
-
-void music_request_reduced_latency(bool reduced_latency) {
-  const off_t o = offsetof(typeof(*s_music_ctx.implementation), request_reduced_latency);
-  void (*request_reduced_latency)(bool) = prv_implementation_function_for_offset(o);
-  if (request_reduced_latency) {
-    request_reduced_latency(reduced_latency);
   }
 }
 
@@ -715,5 +722,6 @@ static int prv_cmd_music(const struct pbl_shell *sh, size_t argc, char **argv) {
   return 0;
 }
 
-PBL_SHELL_CMD_REGISTER(music, nullptr, "Show what the music player plays", prv_cmd_music);
+PBL_SHELL_SUBCMD_ADD(sub_pebble, music, nullptr, "Show what the music player plays", prv_cmd_music,
+                     0, 0);
 #endif

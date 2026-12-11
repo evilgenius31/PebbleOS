@@ -129,14 +129,14 @@ static void prv_push_before_time_menu(SettingsTimelinePeekData *data) {
     .select = prv_before_time_menu_select,
   };
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, selected, &callbacks,
-                            ARRAY_LENGTH(s_before_time_strings), true /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_before_time_strings), true /* icons_enabled */,
                             s_before_time_strings, data);
 }
 
 #if TIMELINE_PEEK_WATCHFACE_FIT_SUPPORTED
 static UnsupportedFacesMenuIndex prv_unsupported_face_mode_to_index(
     TimelinePeekUnsupportedFaceMode mode) {
-  for (unsigned int i = 0; i < ARRAY_LENGTH(s_unsupported_faces_values); i++) {
+  for (unsigned int i = 0; i < PBL_ARRAY_SIZE(s_unsupported_faces_values); i++) {
     if (s_unsupported_faces_values[i] == mode) {
       return i;
     }
@@ -159,7 +159,7 @@ static void prv_push_unsupported_faces_menu(SettingsTimelinePeekData *data) {
     .select = prv_unsupported_faces_menu_select,
   };
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, selected, &callbacks,
-                            ARRAY_LENGTH(s_unsupported_faces_strings), true /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_unsupported_faces_strings), true /* icons_enabled */,
                             s_unsupported_faces_strings, data);
 }
 #endif
@@ -271,8 +271,9 @@ static Window *prv_create_first_use_dialog(void) {
       pbl_i18n_get("Appears on your watchface when an event is about to start.", i18n_owner);
   ExpandableDialog *expandable_dialog = expandable_dialog_create_with_params(
       WINDOW_NAME("Timeline Quick View First Use"), RESOURCE_ID_SUNNY_DAY_TINY, text, GColorBlack,
-      PBL_IF_COLOR_ELSE(GColorLightGray, GColorWhite), nullptr, RESOURCE_ID_ACTION_BAR_ICON_CHECK,
-      prv_push_settings_window);
+      PBL_IF_COLOR_ELSE(system_theme_is_dark_mode() ? GColorDarkGray : GColorLightGray,
+                        GColorBlack),
+      nullptr, RESOURCE_ID_ACTION_BAR_ICON_CHECK, prv_push_settings_window);
   expandable_dialog_set_header(expandable_dialog, header);
 #if PBL_ROUND
   expandable_dialog_set_header_font(expandable_dialog,

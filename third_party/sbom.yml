@@ -44,6 +44,16 @@ components:
     license: GPL-2.0-only
     url: https://git.kernel.org/pub/scm/linux/kernel/git/devicetree/devicetree-rebasing.git
 
+  - name: FatFs
+    path: fatfs/fatfs
+    supplier: ChaN
+    description: FatFs R0.16 FAT file system module, with its configuration left to PebbleOS
+    version: R0.16
+    commit: 5832ba8057be7686b2effa678b110dc58ebc660b
+    license: BSD-1-Clause
+    purl: pkg:github/coredevices/fatfs@5832ba8057be7686b2effa678b110dc58ebc660b
+    url: https://github.com/coredevices/fatfs
+
   - name: fff
     path: fff/fff
     supplier: Michael Long
@@ -63,6 +73,17 @@ components:
     purl: pkg:github/NordicSemiconductor/nrfx@v3.11.0
     url: https://github.com/NordicSemiconductor/nrfx
 
+  - name: lvgl
+    path: lvgl/lvgl
+    supplier: LVGL Kft
+    description: LVGL graphics library
+    version: 9.6.0
+    commit: 80ca777e37a2b176770726a02e07a6fb79ef0b39
+    license: MIT
+    cpe: cpe:2.3:a:lvgl:lvgl:{version}:*:*:*:*:*:*:*
+    purl: pkg:github/lvgl/lvgl@v9.6.0
+    url: https://github.com/lvgl/lvgl
+
   - name: mbedtls
     path: mbedtls/mbedtls
     nested: [3rdparty]
@@ -78,9 +99,10 @@ components:
     path: moddable/moddable
     supplier: Moddable Tech, Inc.
     description: Moddable SDK (XS JavaScript engine) with PebbleOS changes
-    commit: 4dd21ff3c0e828469c28ab34faada742967c2a8c
+    version: 10.5.0
+    commit: 0a0c79895249dbf9eb877b23ac790d972c879d62
     license: LGPL-3.0-or-later AND Apache-2.0
-    purl: pkg:github/coredevices/moddable@4dd21ff3c0e828469c28ab34faada742967c2a8c
+    purl: pkg:github/coredevices/moddable@0a0c79895249dbf9eb877b23ac790d972c879d62
     url: https://github.com/coredevices/moddable
 
   - name: nanopb
@@ -98,9 +120,9 @@ components:
     nested: [ext]
     supplier: The Apache Software Foundation
     description: Apache NimBLE Bluetooth LE stack with PebbleOS changes
-    commit: 491c74cec9bd3f82200079ad8a1941902861a440
+    commit: ff551b4dcfd6f172b9abe71aea5447e6c876a392
     license: Apache-2.0
-    purl: pkg:github/coredevices/mynewt-nimble@491c74cec9bd3f82200079ad8a1941902861a440
+    purl: pkg:github/coredevices/mynewt-nimble@ff551b4dcfd6f172b9abe71aea5447e6c876a392
     url: https://github.com/coredevices/mynewt-nimble
 
   - name: nrf_fuel_gauge
@@ -108,7 +130,25 @@ components:
     type: library
     supplier: Nordic Semiconductor ASA
     description: nRF Fuel Gauge library and battery models, from sdk-nrfxlib 8f9ab9b01dd3
-    commit: 8482325ed10f3c727010287e3c702fef6b154a4e
+    commit: 9361ea8bc15f578ae07ca1c3215935442ecc1dce
+    license: LicenseRef-Nordic-5-Clause
+    url: https://github.com/nrfconnect/sdk-nrfxlib
+
+  - name: nrf-mpsl
+    path: nonfree/pebbleos-nonfree/nordic/mpsl
+    type: library
+    supplier: Nordic Semiconductor ASA
+    description: Multiprotocol service layer for the nRF54L15 and nRF54LM20, from sdk-nrfxlib v3.4.2
+    commit: 9361ea8bc15f578ae07ca1c3215935442ecc1dce
+    license: LicenseRef-Nordic-5-Clause
+    url: https://github.com/nrfconnect/sdk-nrfxlib
+
+  - name: nrf-softdevice-controller
+    path: nonfree/pebbleos-nonfree/nordic/softdevice_controller
+    type: library
+    supplier: Nordic Semiconductor ASA
+    description: Bluetooth LE controller for the nRF54L15 and nRF54LM20, from sdk-nrfxlib v3.4.2
+    commit: 9361ea8bc15f578ae07ca1c3215935442ecc1dce
     license: LicenseRef-Nordic-5-Clause
     url: https://github.com/nrfconnect/sdk-nrfxlib
 
@@ -117,14 +157,14 @@ components:
     type: firmware
     supplier: Shanghai Hynitron Microelectronics Co., Ltd
     description: CST816 touch controller firmware
-    commit: 8482325ed10f3c727010287e3c702fef6b154a4e
+    commit: 9361ea8bc15f578ae07ca1c3215935442ecc1dce
     license: LicenseRef-Hynitron-5-Clause
 
   - name: gh3x2x
     path: nonfree/pebbleos-nonfree/gh3x2x
     supplier: Shenzhen Goodix Technology Co., Ltd.
-    description: GH3x2x heart rate sensor driver and algorithms
-    commit: 8482325ed10f3c727010287e3c702fef6b154a4e
+    description: GH3x2x heart rate algorithms
+    commit: 9361ea8bc15f578ae07ca1c3215935442ecc1dce
     license: LicenseRef-Goodix-5-Clause
 
   - name: sf32lb52-lcpu-patch
@@ -132,7 +172,7 @@ components:
     type: firmware
     supplier: SiFli Technology
     description: SF32LB52 LCPU (Bluetooth controller) firmware patches
-    commit: 8482325ed10f3c727010287e3c702fef6b154a4e
+    commit: 9361ea8bc15f578ae07ca1c3215935442ecc1dce
     license: LicenseRef-SiFli-5-Clause
 
   - name: sf32lb57-lcpu-patch
@@ -140,7 +180,7 @@ components:
     type: firmware
     supplier: SiFli Technology
     description: SF32LB57 LCPU (Bluetooth controller) firmware patches
-    commit: 8482325ed10f3c727010287e3c702fef6b154a4e
+    commit: 9361ea8bc15f578ae07ca1c3215935442ecc1dce
     license: LicenseRef-SiFli-5-Clause
 
   - name: picolibc
@@ -179,6 +219,14 @@ components:
     license: Apache-2.0
     purl: pkg:github/coredevices/samsa@80f246c809f60ab14e21528095b1873e9684d092
     url: https://github.com/coredevices/samsa
+
+  - name: libsbc
+    path: sbc/libsbc
+    supplier: Google LLC
+    commit: 6e505650145c9973d08a0bdd5e5f5e1914305e40
+    license: Apache-2.0
+    purl: pkg:github/google/libsbc@6e505650145c9973d08a0bdd5e5f5e1914305e40
+    url: https://github.com/google/libsbc
 
   - name: speex
     path: speex/speex

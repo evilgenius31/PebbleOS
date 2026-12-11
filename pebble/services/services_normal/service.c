@@ -7,44 +7,47 @@
 #include <pbl/fs/pfs.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/alarms/alarm.h>
-#include <pbl/services/app_cache.h>
-#include <pbl/services/app_glances/app_glance_service.h>
-#include <pbl/services/blob_db/api.h>
-#include <pbl/services/blob_db/endpoint_private.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/data_logging/data_logging_service.h>
-#include <pbl/services/mic_capture.h>
-#include <pbl/services/mic_manager.h>
-#include <pbl/services/mic_stream.h>
-#include <pbl/services/music_internal.h>
-#include <pbl/services/notifications/alerts_private.h>
-#include <pbl/services/notifications/notifications.h>
-#include <pbl/services/persist.h>
-#include <pbl/services/phone_call.h>
-#include <pbl/services/process_management/app_order_storage.h>
-#include <pbl/services/protobuf_log/protobuf_log.h>
-#include <pbl/services/runlevel_impl.h>
-#include <pbl/services/send_text_service.h>
-#include <pbl/services/services_normal.h>
-#include <pbl/services/speaker/speaker_service.h>
-#include <pbl/services/stationary.h>
-#include <pbl/services/timeline/event.h>
-#include <pbl/services/wakeup.h>
-#include <pbl/services/weather/weather_service.h>
 
 #include <applib/event_service_client.h>
 #include <kernel/events.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/alarms/alarm.h>
+#include <pebble/services/app_cache.h>
+#include <pebble/services/app_glances/app_glance_service.h>
+#include <pebble/services/blob_db/api.h>
+#include <pebble/services/blob_db/endpoint_private.h>
+#include <pebble/services/clock.h>
+#include <pebble/services/data_logging/data_logging_service.h>
+#include <pebble/services/mic_capture.h>
+#include <pebble/services/mic_manager.h>
+#include <pebble/services/mic_stream.h>
+#include <pebble/services/music_internal.h>
+#include <pebble/services/notifications/alerts_private.h>
+#include <pebble/services/notifications/notifications.h>
+#include <pebble/services/persist.h>
+#include <pebble/services/phone_call.h>
+#include <pebble/services/process_management/app_order_storage.h>
+#include <pebble/services/protobuf_log/protobuf_log.h>
+#include <pebble/services/runlevel_impl.h>
+#include <pebble/services/send_text_service.h>
+#include <pebble/services/services_normal.h>
+#include <pebble/services/speaker/speaker_service.h>
+#include <pebble/services/stationary.h>
+#include <pebble/services/timeline/event.h>
+#include <pebble/services/wakeup.h>
+#ifdef CONFIG_SERVICE_WEATHER
+#include <pebble/services/weather/weather_service.h>
+#endif
 #include <process_management/app_install_manager.h> // FIXME: This should really be in services/
 
 #ifdef CONFIG_ORIENTATION_MANAGER
-#include <pbl/services/orientation_manager.h>
+#include <pebble/services/orientation_manager.h>
 #endif
 
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/voice/voice.h>
 #include <pbl/util/size.h>
+
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/voice/voice.h>
 
 // Minimum valid time: January 1, 2020 00:00:00 UTC (timestamp: 1577836800)
 // This represents the minimum time we consider valid for activity initialization
@@ -125,7 +128,9 @@ void services_normal_init(void) {
   send_text_service_init();
   protobuf_log_init();
 
+#ifdef CONFIG_SERVICE_WEATHER
   weather_service_init();
+#endif
 
   speaker_service_init();
 
@@ -181,7 +186,7 @@ static struct ServiceRunLevelSetting s_runlevel_settings[] = {
 };
 
 void services_normal_set_runlevel(RunLevel runlevel) {
-  for (size_t i = 0; i < ARRAY_LENGTH(s_runlevel_settings); ++i) {
+  for (size_t i = 0; i < PBL_ARRAY_SIZE(s_runlevel_settings); ++i) {
     struct ServiceRunLevelSetting *service = &s_runlevel_settings[i];
     service->set_enable_fn(((1 << runlevel) & service->enable_mask) != 0);
   }

@@ -11,6 +11,9 @@
 
 #define TYPE_IDX(attr) (((attr) & PBL_MPU_TYPE_MSK) >> 3)
 
+// Regions start and end on 32-byte boundaries
+#define MPU_ARMV8M_GRANULE 32U
+
 // The 2-bit AP field cannot express two of the access attributes:
 //   - NO_ACCESS: AP=0b10 (RO priv only). Unprivileged code and privileged
 //     writes still fault, which is what a stack guard needs.
@@ -30,7 +33,7 @@ static const uint8_t s_type_to_mair[] = {
   [TYPE_IDX(PBL_MPU_DEVICE)] = ARM_MPU_MAIR_ATTR(0U, ARM_MPU_MAIR_DEVICE_NGNRNE),
 };
 
-static_assert(ARRAY_LENGTH(s_type_to_mair) <= 4, "memory types must fit in MAIR0");
+static_assert(PBL_ARRAY_SIZE(s_type_to_mair) <= 4, "memory types must fit in MAIR0");
 
 static uint32_t prv_ap_to_access(uint32_t ap) {
   // AP=0b10 could have been set for NO_ACCESS or P_RO, and AP=0b11 for
@@ -56,7 +59,7 @@ void arch_mpu_init(void) {
     arch_writel(0U, ARM_MPU_RLAR);
   }
   uint32_t mair0 = 0U;
-  for (unsigned int i = 0U; i < ARRAY_LENGTH(s_type_to_mair); i++) {
+  for (unsigned int i = 0U; i < PBL_ARRAY_SIZE(s_type_to_mair); i++) {
     mair0 |= (uint32_t)s_type_to_mair[i] << (i * 8U);
   }
   arch_writel(mair0, ARM_MPU_MAIR(0));
@@ -74,7 +77,7 @@ void arm_mpu_region_encode(unsigned int slot, const struct pbl_mpu_region *regio
                            uint32_t *attr) {
   (void)slot;
   PBL_ASSERTN((region->base & 0x1f) == 0 && (region->size & 0x1f) == 0);
-  PBL_ASSERTN((region->attr & PBL_MPU_ACCESS_MSK) < ARRAY_LENGTH(s_access_to_ap));
+  PBL_ASSERTN((region->attr & PBL_MPU_ACCESS_MSK) < PBL_ARRAY_SIZE(s_access_to_ap));
 
   const uint32_t sh =
       (region->attr & PBL_MPU_SHAREABLE) ? ARM_MPU_RBAR_SH_INNER : ARM_MPU_RBAR_SH_NON;
@@ -85,6 +88,13 @@ void arm_mpu_region_encode(unsigned int slot, const struct pbl_mpu_region *regio
           (ap << ARM_MPU_RBAR_AP_POS) | (xn ? ARM_MPU_RBAR_XN : 0U);
   *attr = ((region->base + region->size - 1U) & ARM_MPU_RLAR_LIMIT_MSK) |
           ((TYPE_IDX(region->attr)) << ARM_MPU_RLAR_ATTRINDX_POS) | ARM_MPU_RLAR_EN;
+}
+
+void arch_mpu_region_cover(uintptr_t *base, size_t *size) {
+  const uintptr_t end = *base + *size;
+
+  *base &= ~(uintptr_t)(MPU_ARMV8M_GRANULE - 1U);
+  *size = ((end + MPU_ARMV8M_GRANULE - 1U) & ~(uintptr_t)(MPU_ARMV8M_GRANULE - 1U)) - *base;
 }
 
 void arch_mpu_region_set(unsigned int slot, const struct pbl_mpu_region *region) {

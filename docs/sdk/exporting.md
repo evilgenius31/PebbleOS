@@ -11,7 +11,7 @@ build alone does not surface it to apps:
    `pebble/syscall/<area>_syscalls.c` or alongside the implementation it
    wraps.
 2. **Register the symbol** in
-   `tools/generate_native_sdk/exported_symbols.json` under the matching
+   `pebble/tools/generate_native_sdk/exported_symbols.json` under the matching
    group, with an `addedRevision` matching the new SDK revision.
 3. **Bump the SDK revision** in
    `pebble/process_management/pebble_process_info.h`: increment
@@ -95,7 +95,30 @@ Each exported symbol has a `type` of `function`, `define`, `type`,
 A `group` nests further `exports` under a `name`. Functions support
 additional flags (`internal`, `removed`, `deprecated`, `appOnly`,
 `workerOnly`, `implName`, `skipDefinition`) — see existing entries and
-`tools/generate_native_sdk/exports.py` for their meaning.
+`pebble/tools/generate_native_sdk/exports.py` for their meaning.
+
+A `define` whose value depends on the platform cannot be copied from the
+firmware, which only has the value of the platform it is built for, while the
+header serves every platform of an ABI. It says how the header decides
+instead, by the defines an app is built with:
+
+- `selectedBy` names the define that picks the first of the macro's two
+  arguments, as in `PBL_IF_COLOR_ELSE(if_true, if_false)` with `PBL_COLOR`.
+  Without it the macro is its second argument.
+- `sdkDefinition` is the lines to put in the header, a chain of
+  `#if defined(...)`.
+- `runtimeFeature`, with `selectedBy`, names the `PlatformFeature` a
+  flexible binary asks the watch for when the define is not given
+  ({doc}`platforms`).
+- `rejectedBy` and `runtimeCall`, with `selectedBy`, are for a macro that
+  one of two defines decides, as `PBL_ROUND` and `PBL_RECT` do
+  `PBL_IF_ROUND_ELSE`: `rejectedBy` names the define that picks the second
+  argument, and a binary built with neither evaluates `runtimeCall`.
+  `PBL_COLOR` and `PBL_BW` decide `PBL_IF_COLOR_ELSE` the same way.
+
+The generator fails if either gives the build's platform something else
+than its firmware has. Headers of the frozen platforms keep the plain
+definition.
 
 Notes:
 

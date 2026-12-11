@@ -19,16 +19,6 @@
 #include <pbl/kernel/types.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/animation_service.h>
-#include <pbl/services/app_cache.h>
-#include <pbl/services/blob_db/app_db.h>
-#include <pbl/services/data_logging/data_logging_service.h>
-#include <pbl/services/event_service.h>
-#include <pbl/services/evented_timer.h>
-#include <pbl/services/hrm/hrm_manager.h>
-#include <pbl/services/persist.h>
-#include <pbl/services/touch/touch.h>
-#include <pbl/services/voice/voice.h>
 
 #include <applib/accel_service_private.h>
 #include <applib/app_logging.h>
@@ -38,6 +28,16 @@
 #include <apps/system/app_fetch_ui.h>
 #include <kernel/pebble_tasks.h>
 #include <kernel/ui/modals/modal_manager.h>
+#include <pebble/services/animation_service.h>
+#include <pebble/services/app_cache.h>
+#include <pebble/services/blob_db/app_db.h>
+#include <pebble/services/data_logging/data_logging_service.h>
+#include <pebble/services/event_service.h>
+#include <pebble/services/evented_timer.h>
+#include <pebble/services/hrm/hrm_manager.h>
+#include <pebble/services/persist.h>
+#include <pebble/services/touch/touch.h>
+#include <pebble/services/voice/voice.h>
 #include <process_state/app_state/app_state.h>
 #include <process_state/worker_state/worker_state.h>
 #include <resource/resource_ids.auto.h>
@@ -78,7 +78,7 @@ static bool prv_force_stop_task_if_unprivileged(ProcessContext *context) {
 
   struct pbl_thread_saved_regs regs;
   pbl_thread_saved_regs(context->task_handle, &regs);
-  if ((regs.control & 0x1) == 0) {
+  if (!regs.unprivileged) {
     // We're priviledged, it's not safe to just kill the app task.
     pbl_thread_resume(context->task_handle);
     return false;
@@ -188,7 +188,7 @@ void process_manager_init_context(ProcessContext *context, const PebbleProcessMd
   context->exit_reason = APP_EXIT_NOT_SPECIFIED;
 }
 
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_APP_INSTALL
 bool process_manager_check_SDK_compatible(const AppInstallId id) {
   AppInstallEntry entry;
   if (!app_install_get_entry_for_install_id(id, &entry)) {
@@ -238,7 +238,7 @@ static bool prv_needs_fetch(AppInstallId id, const PebbleProcessMd **md, bool is
   // previous install leaves a stale binary at this ID, whose metadata comes from its own header --
   // so without this check we would silently launch the wrong app. Drop it and fetch the real one.
   AppDBEntry entry;
-  if (*md && (app_db_get_app_entry_for_install_id(id, &entry) == S_SUCCESS) &&
+  if (*md && (app_db_get_app_entry_for_install_id(id, &entry) == 0) &&
       !uuid_equal(&(*md)->uuid, &entry.uuid)) {
     char cached_uuid[UUID_STRING_BUFFER_LENGTH];
     char expected_uuid[UUID_STRING_BUFFER_LENGTH];
@@ -268,7 +268,7 @@ void process_manager_launch_process(const ProcessLaunchConfig *config) {
   }
 
   const PebbleProcessMd *md = nullptr;
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_APP_INSTALL
   if (app_install_id_from_app_db(id)) {
     if (!process_manager_check_SDK_compatible(id)) {
       return;
@@ -319,7 +319,32 @@ void process_manager_launch_process(const ProcessLaunchConfig *config) {
     return;
   }
 
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_APP_INSTALL
+  // What installed it should not have offered a binary that requires a feature this watch lacks
+  if (!process_metadata_has_required_features(md, platform_get_features())) {
+    PBL_LOG_WRN("Tried to launch an app that requires features this watch does not have.");
+    if (!is_worker) {
+      AppInstallEntry entry;
+      if (app_install_get_entry_for_install_id(id, &entry) &&
+          app_install_entry_is_watchface(&entry)) {
+        watchface_set_default_install_id(INSTALL_ID_INVALID);
+        watchface_launch_default(nullptr);
+      }
+
+      ExpandableDialog *expandable_dialog = expandable_dialog_create("Unsupported App");
+      Dialog *dialog = expandable_dialog_get_dialog(expandable_dialog);
+      const char *error_text = pbl_i18n_noop("This app needs hardware this watch does not have.");
+      dialog_set_text(dialog, pbl_i18n_get(error_text, expandable_dialog));
+      dialog_set_icon(dialog, RESOURCE_ID_GENERIC_WARNING_SMALL);
+      pbl_i18n_free(error_text, expandable_dialog);
+
+      WindowStack *window_stack = modal_manager_get_window_stack(ModalPriorityAlert);
+      expandable_dialog_push(expandable_dialog, window_stack);
+    }
+    app_install_release_md(md);
+    return;
+  }
+
   if (!is_worker) {
     // Check if the app ram size is valid in order to determine if its SDK version is supported.
     if (!app_manager_is_app_supported(md)) {
@@ -409,7 +434,7 @@ bool process_manager_make_process_safe_to_kill(PebbleTask task, bool gracefully)
 
   // If already safe to kill, we're done
   if (context->safe_to_kill) {
-#if !defined(CONFIG_RECOVERY_FW) && !defined(CONFIG_SHELL_SDK)
+#ifdef CONFIG_SHELL_NORMAL
     // Stop per-watchface time tracking if this was a watchface
     if (context->app_md->process_type == ProcessTypeWatchface) {
       PBL_ANALYTICS_TIMER_STOP(watchface_time_ms);
@@ -448,7 +473,7 @@ bool process_manager_make_process_safe_to_kill(PebbleTask task, bool gracefully)
     if (prv_force_stop_task_if_unprivileged(context)) {
       PBL_LOG_DBG("Got it");
 
-#if !defined(CONFIG_RECOVERY_FW) && !defined(CONFIG_SHELL_SDK)
+#ifdef CONFIG_SHELL_NORMAL
       // Stop per-watchface time tracking if this was a watchface
       if (context->app_md->process_type == ProcessTypeWatchface) {
         PBL_ANALYTICS_TIMER_STOP(watchface_time_ms);
@@ -594,7 +619,7 @@ void process_manager_process_cleanup(PebbleTask task) {
   evented_timer_clear_process_timers(task);
   event_service_clear_process_subscriptions(task);
 
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   hrm_manager_process_cleanup(task, context->install_id);
 #endif
 
@@ -602,15 +627,12 @@ void process_manager_process_cleanup(PebbleTask task) {
   touch_process_cleanup(task);
 #endif
 
-#ifndef CONFIG_RECOVERY_FW
-#ifdef CONFIG_MIC
+#ifdef CONFIG_SERVICE_VOICE
   voice_kill_app_session(task);
 #endif
+#ifdef CONFIG_SERVICE_DATA_LOGGING
   dls_inactivate_sessions(task);
-
-  if (task == PebbleTask_App) {
-  }
-#endif // CONFIG_RECOVERY_FW
+#endif
 
   // Unregister the task
   pebble_task_unregister(task);

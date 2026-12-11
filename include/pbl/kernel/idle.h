@@ -30,7 +30,7 @@
  * const struct pbl_idle_state pbl_soc_idle_states[] = {
  *   {.name = "wfi", .min_ticks = 1, .exit_ticks = 0, .enter = pbl_cpu_idle},
  * };
- * const size_t pbl_soc_num_idle_states = ARRAY_LENGTH(pbl_soc_idle_states);
+ * const size_t pbl_soc_num_idle_states = PBL_ARRAY_SIZE(pbl_soc_idle_states);
  * @endcode
  * @{
  */
@@ -66,6 +66,7 @@ static PBL_ALWAYS_INLINE void pbl_cpu_idle(void) {
   arch_cpu_idle();
 }
 
+#ifdef CONFIG_ARCH_HAS_CPU_IDLE_DEEP
 /**
  * @brief Wait for an interrupt in the CPU's deep sleep.
  *
@@ -74,6 +75,26 @@ static PBL_ALWAYS_INLINE void pbl_cpu_idle(void) {
 static PBL_ALWAYS_INLINE void pbl_cpu_idle_deep(void) {
   arch_cpu_idle_deep();
 }
+#endif
+
+#ifdef CONFIG_ARCH_HAS_CPU_EVENTS
+/**
+ * @brief Wait for an event in the CPU's deep sleep.
+ *
+ * As pbl_cpu_idle_deep(), but ended by an event, as another CPU sends with
+ * pbl_cpu_send_event(), rather than by an interrupt. Always inlined.
+ */
+static PBL_ALWAYS_INLINE void pbl_cpu_wait_event_deep(void) {
+  arch_cpu_wait_event_deep();
+}
+
+/**
+ * @brief Send an event to the other CPUs of the SoC, which ends their wait for one.
+ */
+static PBL_ALWAYS_INLINE void pbl_cpu_send_event(void) {
+  arch_cpu_send_event();
+}
+#endif
 
 /**
  * @brief Idle states, shallowest first.

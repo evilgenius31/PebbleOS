@@ -14,11 +14,7 @@
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/app_inbox_service.h>
-#include <pbl/services/app_outbox_service.h>
-#include <pbl/services/compositor/compositor_transitions.h>
-#include <pbl/services/light.h>
-#include <pbl/services/vibe_pattern.h>
+#include <pbl/util/memory_segment.h>
 
 #include <applib/app_launch_reason.h>
 #include <applib/app_message/app_message_internal.h>
@@ -28,8 +24,12 @@
 #include <kernel/event_loop.h>
 #include <kernel/ui/kernel_ui.h>
 #include <kernel/ui/modals/modal_manager.h>
-#include <kernel/util/segment.h>
 #include <kernel/util/task_init.h>
+#include <pebble/services/app_inbox_service.h>
+#include <pebble/services/app_outbox_service.h>
+#include <pebble/services/compositor/compositor_transitions.h>
+#include <pebble/services/light.h>
+#include <pebble/services/vibe_pattern.h>
 #include <popups/mic_banner.h>
 #include <popups/system_obstruction.h>
 #include <popups/timeline/peek.h>
@@ -40,14 +40,14 @@
 #include <process_state/app_state/app_state.h>
 #include <resource/resource.h>
 #include <resource/resource_ids.auto.h>
-#ifndef CONFIG_RECOVERY_FW
-#include <pbl/services/speaker/speaker_service.h>
+#ifdef CONFIG_SERVICE_SPEAKER
+#include <pebble/services/speaker/speaker_service.h>
+#endif
 #ifdef CONFIG_SERVICE_MIC_STREAM
-#include <pbl/services/mic_stream.h>
+#include <pebble/services/mic_stream.h>
 #endif
 #ifdef CONFIG_SERVICE_MIC_CAPTURE
-#include <pbl/services/mic_capture.h>
-#endif
+#include <pebble/services/mic_capture.h>
 #endif
 #include <pbl/kernel/syscall.h>
 #include <pbl/logging/logging.h>
@@ -69,7 +69,7 @@
 
 #include <pbl/util/testing.h>
 
-#if defined(CONFIG_SHELL) && !defined(CONFIG_RECOVERY_FW)
+#if defined(CONFIG_SHELL) && defined(CONFIG_APP_INSTALL)
 #include <errno.h>
 
 #include <pbl/shell/shell.h>
@@ -110,10 +110,18 @@ typedef struct {
 
 static NextApp s_next_app;
 
+#ifdef CONFIG_SHELL_WATCHFACE
+//! The default watchface that failed to start and hasn't started since
+static AppInstallId s_failed_watchface_id = INSTALL_ID_INVALID;
+#endif
+
 // ---------------------------------------------------------------------------------------------
 void app_manager_init(void) {
   s_initialized = true;
   s_app_task_context = (ProcessContext){};
+#ifdef CONFIG_SHELL_WATCHFACE
+  s_failed_watchface_id = INSTALL_ID_INVALID;
+#endif
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -158,7 +166,7 @@ static void prv_app_task_main(void *entry_point) {
   // be cleaned up, make it so the kernel can do it on the apps behalf and put
   // the call at the bottom of prv_app_cleanup.
   app_state_deinit();
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_APP_MESSAGE
   app_message_close();
 #endif
 
@@ -229,8 +237,8 @@ static size_t prv_get_app_segment_size(const PebbleProcessMd *app_md) {
       return CONFIG_APP_RAM_4X_SEGMENT_SIZE;
     case ProcessAppSDKType_System:
       // System apps get the largest of the supported environments.
-      return MAX(CONFIG_APP_RAM_2X_SEGMENT_SIZE,
-                 MAX(CONFIG_APP_RAM_3X_SEGMENT_SIZE, CONFIG_APP_RAM_4X_SEGMENT_SIZE));
+      return PBL_MAX(CONFIG_APP_RAM_2X_SEGMENT_SIZE,
+                     PBL_MAX(CONFIG_APP_RAM_3X_SEGMENT_SIZE, CONFIG_APP_RAM_4X_SEGMENT_SIZE));
     default:
       pbl_panic();
   }
@@ -256,8 +264,8 @@ static size_t prv_get_app_stack_size(const PebbleProcessMd *app_md) {
   }
 }
 
-PBL_T_STATIC MemorySegment prv_get_app_ram_segment(void) {
-  return (MemorySegment){__APP_RAM__, __APP_RAM_end__};
+PBL_T_STATIC struct pbl_memory_segment prv_get_app_ram_segment(void) {
+  return (struct pbl_memory_segment){__APP_RAM__, __APP_RAM_end__};
 }
 
 // System apps run privileged, and a Moddable app runs its VM in a syscall on this stack.
@@ -274,14 +282,14 @@ PBL_T_STATIC size_t prv_get_stack_guard_size(const PebbleProcessMd *app_md) {
                                     : CONFIG_KERNEL_STACK_GUARD_SIZE;
 }
 
-#if !defined(CONFIG_RECOVERY_FW) && !defined(CONFIG_SHELL_SDK)
+#ifdef CONFIG_SHELL_NORMAL
 static PBL_MUTEX_DEFINE(s_watchface_metrics_mutex);
 static char s_watchface_name[APP_NAME_SIZE_BYTES];
 static char s_watchface_uuid[UUID_STRING_BUFFER_LENGTH];
 #endif
 
 static void prv_collect_watchface(void) {
-#if !defined(CONFIG_RECOVERY_FW) && !defined(CONFIG_SHELL_SDK)
+#ifdef CONFIG_SHELL_NORMAL
   pbl_mutex_lock(&s_watchface_metrics_mutex, PBL_FOREVER);
   if (s_watchface_name[0] != '\0') {
     PBL_ANALYTICS_SET_STRING(watchface_name, s_watchface_name);
@@ -317,21 +325,21 @@ static bool prv_app_start(const PebbleProcessMd *app_md, const void *args,
   // ...and the smaller one is carved out of the stack, so all apps keep the same usable size.
   const size_t stack_size = prv_get_app_stack_size(app_md) - CONFIG_KERNEL_USER_STACK_GUARD_SIZE;
 
-  MemorySegment app_ram = prv_get_app_ram_segment();
+  struct pbl_memory_segment app_ram = prv_get_app_ram_segment();
 
   memset((char *)app_ram.start + stack_guard_size, 0,
-         memory_segment_get_size(&app_ram) - stack_guard_size);
+         pbl_memory_segment_get_size(&app_ram) - stack_guard_size);
 
-  MemorySegment app_segment;
-  PBL_ASSERTN(memory_segment_split(&app_ram, &app_segment, app_segment_size));
-  PBL_ASSERTN(memory_segment_split(&app_segment, nullptr, stack_guard_size));
+  struct pbl_memory_segment app_segment;
+  PBL_ASSERTN(pbl_memory_segment_split(&app_ram, &app_segment, app_segment_size));
+  PBL_ASSERTN(pbl_memory_segment_split(&app_segment, nullptr, stack_guard_size));
   // No (accessible) memory segments can be placed between the top of APP_RAM
   // and the end of stack. Stacks always grow towards lower memory addresses, so
   // we want a stack overflow to touch the stack guard region before it begins
   // to clobber actual data. And syscalls assume that the stack is always at the
   // top of APP_RAM; violating this assumption will result in syscalls sometimes
   // failing when the app hasn't done anything wrong.
-  void *stack = memory_segment_split(&app_segment, nullptr, stack_size);
+  void *stack = pbl_memory_segment_split(&app_segment, nullptr, stack_size);
   PBL_ASSERTN(stack);
   s_app_stack_top = (char *)stack + stack_size;
   s_app_task_context.load_start = app_segment.start;
@@ -346,8 +354,10 @@ static bool prv_app_start(const PebbleProcessMd *app_md, const void *args,
 
   const ResAppNum res_bank_num = process_metadata_get_res_bank_num(app_md);
   if (res_bank_num != SYSTEM_APP) {
-    const ResourceVersion res_version = process_metadata_get_res_version(app_md);
-    if (!resource_init_app(res_bank_num, &res_version)) {
+    // Which resources are the app's is for its metadata to say; the store checks they are intact
+    const ResourceVersion res_version = resource_get_version(res_bank_num, 0);
+    if (!process_metadata_resources_match(app_md, &res_version) ||
+        !resource_init_app(res_bank_num, nullptr)) {
       // The resources are busted! Abort starting this app.
       APP_LOG(APP_LOG_LEVEL_ERROR, "Checksum for resources differs.");
       return false;
@@ -437,7 +447,7 @@ static bool prv_app_start(const PebbleProcessMd *app_md, const void *args,
   system_app_state_machine_register_app_launch(s_app_task_context.install_id);
 
   // Track per-watchface usage metrics
-#if !defined(CONFIG_RECOVERY_FW) && !defined(CONFIG_SHELL_SDK)
+#ifdef CONFIG_SHELL_NORMAL
   if (app_md->process_type == ProcessTypeWatchface) {
     PBL_ANALYTICS_TIMER_START(watchface_time_ms);
     pbl_mutex_lock(&s_watchface_metrics_mutex, PBL_FOREVER);
@@ -468,8 +478,10 @@ static void prv_app_cleanup(void) {
 
   // Perform app specific cleanup
   app_idle_timeout_stop();
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_APP_INBOX_SERVICE
   app_inbox_service_unregister_all();
+#endif
+#ifdef CONFIG_SERVICE_APP_OUTBOX_SERVICE
   app_outbox_service_cleanup_all_pending_messages();
 #endif
   // Release a touch that never saw its liftoff so the button refcount can't leak.
@@ -479,17 +491,15 @@ static void prv_app_cleanup(void) {
   sys_vibe_history_stop_collecting();
   // Clear only app-started vibes, so an app exit doesn't kill an alarm.
   vibe_pattern_clear_for_owner(VibePatternOwner_App);
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_SPEAKER
   speaker_service_stop_for_task(PebbleTask_App);
+#endif
 #ifdef CONFIG_SERVICE_MIC_STREAM
   mic_stream_service_stop(PebbleTask_App);
 #endif
 #ifdef CONFIG_SERVICE_MIC_CAPTURE
   mic_capture_service_stop_for_task(PebbleTask_App);
 #endif
-#endif
-
-  app_comm_set_sniff_interval(SNIFF_INTERVAL_NORMAL);
 
   app_manager_set_minimum_run_level(ProcessAppRunLevelNormal);
   app_install_cleanup_registered_app_callbacks();
@@ -513,7 +523,7 @@ static void prv_app_show_crash_ui(AppInstallId install_id) {
     return;
   }
 
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_SHELL_WATCHFACE
   static AppCrashInfo crash_info = {};
   // If the same watchface crashes twice in one minute, then we show a dialog informing
   // the user that the watchface has crashed.  Any button press will dismiss
@@ -583,6 +593,35 @@ static void prv_app_show_crash_ui(AppInstallId install_id) {
 }
 
 // ---------------------------------------------------------------------------------------------
+//! The launcher relaunches a default watchface that can't start forever, so revert it once it
+//! fails twice in a row.
+static void prv_handle_watchface_start(AppInstallId install_id, bool started) {
+#ifdef CONFIG_SHELL_WATCHFACE
+  if (started) {
+    if (install_id == s_failed_watchface_id) {
+      s_failed_watchface_id = INSTALL_ID_INVALID;
+    }
+    return;
+  }
+
+  if (install_id == INSTALL_ID_INVALID || install_id != watchface_get_default_install_id()) {
+    return;
+  }
+
+  if (install_id != s_failed_watchface_id) {
+    PBL_LOG_WRN("Default watchface failed to start (id=%" PRId32 ")", install_id);
+    s_failed_watchface_id = install_id;
+    return;
+  }
+
+  PBL_LOG_WRN("Default watchface failed to start twice (id=%" PRId32 "); reverting to default",
+              install_id);
+  s_failed_watchface_id = INSTALL_ID_INVALID;
+  watchface_set_default_install_id(INSTALL_ID_INVALID);
+#endif
+}
+
+// ---------------------------------------------------------------------------------------------
 //! Switch to the app stored in the s_next_app global. The gracefully flag tells us whether to
 //! attempt a graceful exit or not.
 //!
@@ -643,12 +682,21 @@ static bool prv_app_switch(bool gracefully) {
   }
 
   // Launch the new app
-  if (!prv_app_start(s_next_app.md, s_next_app.common.args, s_next_app.common.reason)) {
+  if (prv_app_start(s_next_app.md, s_next_app.common.args, s_next_app.common.reason)) {
+    prv_handle_watchface_start(s_app_task_context.install_id, true);
+  } else {
     if (s_next_app.md->process_storage != ProcessStorageFlash) {
       pbl_panic("Failed to start system app <%s>!", process_metadata_get_name(s_next_app.md));
     }
     PBL_LOG_WRN("Failed to start app <%s>! Restarting launcher",
                 process_metadata_get_name(s_next_app.md));
+
+    prv_handle_watchface_start(s_app_task_context.install_id, false);
+
+    // The failed start left the md in the task context, which the next start overwrites
+    app_install_release_md(s_next_app.md);
+    s_next_app.md = nullptr;
+    s_app_task_context.app_md = nullptr;
 
     prv_app_start(system_app_state_machine_system_start(), nullptr, APP_LAUNCH_SYSTEM);
   }
@@ -782,7 +830,7 @@ void app_manager_handle_app_fetch_request_event(const PebbleAppFetchRequestEvent
 }
 
 // -----------------------------------------------------------------------------------------
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_SHELL_WATCHFACE
 static AppInstallId prv_get_app_exit_reason_destination_install_id_override(void) {
   switch (s_app_task_context.exit_reason) {
     case APP_EXIT_NOT_SPECIFIED:
@@ -808,7 +856,7 @@ void app_manager_close_current_app(bool gracefully) {
   const AppInstallId current_app_id = s_app_task_context.install_id;
   AppInstallId destination_app_id = INSTALL_ID_INVALID;
 
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_SHELL_WATCHFACE
   destination_app_id = prv_get_app_exit_reason_destination_install_id_override();
 #endif
 
@@ -937,7 +985,7 @@ PBL_SYSCALL(AppInstallId, sys_app_manager_get_current_app_id) {
   return app_manager_get_current_app_id();
 }
 
-#if defined(CONFIG_SHELL) && !defined(CONFIG_RECOVERY_FW)
+#if defined(CONFIG_SHELL) && defined(CONFIG_APP_INSTALL)
 static int prv_cmd_app_active(const struct pbl_shell *sh, size_t argc, char **argv) {
   const PebbleProcessMd *app_metadata = app_manager_get_current_app_md();
   if (app_metadata == nullptr) {

@@ -9,7 +9,7 @@
 #include <pbl/kernel/idle.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/kernel/mmio.h>
-#include <pbl/soc/sf32lb/idle.h>
+#include <pbl/soc/sifli/idle.h>
 #include <pbl/util/bits.h>
 #include <pbl/util/misc.h>
 
@@ -20,7 +20,7 @@
 #define ICR_ERRORS (UART_ICR_PECF | UART_ICR_FECF | UART_ICR_NCF | UART_ICR_ORECF)
 
 static const struct pbl_uart_sf32lb *prv_sf32lb(const struct pbl_uart *uart) {
-  return container_of(uart, const struct pbl_uart_sf32lb, uart);
+  return PBL_CONTAINER_OF(uart, const struct pbl_uart_sf32lb, uart);
 }
 
 static inline uintptr_t prv_reg(const struct pbl_uart_sf32lb *usart, uint32_t offset) {
@@ -57,7 +57,7 @@ static int prv_early_init(const struct pbl_uart *uart) {
     return -EINVAL;
   }
 
-  ret = pbl_device_init(&usart->clk.ctrl->dev);
+  ret = pbl_clk_init(&usart->clk);
   if (ret != 0) {
     return ret;
   }
@@ -97,11 +97,6 @@ static int prv_init(const struct pbl_uart *uart) {
       .src_addr = prv_reg(usart, SF32LB52_USART_RDR_OFFSET),
       .src_addr_width = PBL_DMA_SLAVE_BUSWIDTH_1_BYTE,
     };
-
-    ret = pbl_device_init(&usart->rx_dma->ctrl->dev);
-    if (ret != 0) {
-      return ret;
-    }
 
     ret = pbl_dma_slave_config(usart->rx_dma, &cfg);
     if (ret != 0) {

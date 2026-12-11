@@ -7,11 +7,12 @@
 
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
+#include <pbl/util/utf8_string.h>
 
 #include <applib/app.h>
 #include <applib/app_malloc.h>
+#include <applib/fonts/codepoint.h>
 #include <applib/fonts/fonts.h>
-#include <applib/graphics/utf8.h>
 #include <applib/ui/ui.h>
 #include <process_state/app_state/app_state.h>
 
@@ -71,7 +72,7 @@ typedef struct {
 } AppState;
 
 static Codepoint prv_codepoint_at(unsigned int index) {
-  for (unsigned int i = 0; i < ARRAY_LENGTH(s_ranges); ++i) {
+  for (unsigned int i = 0; i < PBL_ARRAY_SIZE(s_ranges); ++i) {
     const unsigned int count = s_ranges[i].last - s_ranges[i].first + 1;
     if (index < count) {
       return s_ranges[i].first + index;
@@ -82,14 +83,14 @@ static Codepoint prv_codepoint_at(unsigned int index) {
 }
 
 static void prv_refresh(AppState *data) {
-  const unsigned int page_count = (data->emoji_count + EMOJIS_PER_PAGE - 1) / EMOJIS_PER_PAGE;
+  const unsigned int page_count = PBL_DIV_ROUND_UP(data->emoji_count, EMOJIS_PER_PAGE);
   snprintf(data->header, sizeof(data->header), "Emoji %u/%u", data->page + 1, page_count);
 
-  utf8_t *cursor = (utf8_t *)data->emojis;
+  uint8_t *cursor = (uint8_t *)data->emojis;
   const unsigned int first = data->page * EMOJIS_PER_PAGE;
-  const unsigned int last = MIN(first + EMOJIS_PER_PAGE, data->emoji_count);
+  const unsigned int last = PBL_MIN(first + EMOJIS_PER_PAGE, data->emoji_count);
   for (unsigned int i = first; i < last; ++i) {
-    cursor += utf8_encode_codepoint(prv_codepoint_at(i), cursor);
+    cursor += pbl_utf8_encode_codepoint(prv_codepoint_at(i), cursor);
     *cursor++ = ((i - first + 1) % 8) ? ' ' : '\n';
   }
   *cursor = '\0';
@@ -99,7 +100,7 @@ static void prv_refresh(AppState *data) {
 
 static void prv_click_handler(ClickRecognizerRef recognizer, void *context) {
   AppState *data = context;
-  const unsigned int page_count = (data->emoji_count + EMOJIS_PER_PAGE - 1) / EMOJIS_PER_PAGE;
+  const unsigned int page_count = PBL_DIV_ROUND_UP(data->emoji_count, EMOJIS_PER_PAGE);
   if (click_recognizer_get_button_id(recognizer) == BUTTON_ID_UP) {
     data->page = data->page ? data->page - 1 : page_count - 1;
   } else {
@@ -133,7 +134,7 @@ static void prv_window_load(Window *window) {
 
 static void prv_main(void) {
   AppState *data = app_zalloc_check(sizeof(*data));
-  for (unsigned int i = 0; i < ARRAY_LENGTH(s_ranges); ++i) {
+  for (unsigned int i = 0; i < PBL_ARRAY_SIZE(s_ranges); ++i) {
     data->emoji_count += s_ranges[i].last - s_ranges[i].first + 1;
   }
   app_state_set_user_data(data);

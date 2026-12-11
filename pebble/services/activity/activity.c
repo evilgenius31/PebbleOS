@@ -2,7 +2,6 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/cron/cron.h>
-#include <pbl/drivers/battery.h>
 #include <pbl/drivers/vibe.h>
 #include <pbl/fs/fs.h>
 #include <pbl/kernel/assert.h>
@@ -11,21 +10,9 @@
 #include <pbl/kernel/sem.h>
 #include <pbl/kernel/syscall.h>
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_algorithm.h>
-#include <pbl/services/activity/activity_calculators.h>
-#include <pbl/services/activity/activity_insights.h>
-#include <pbl/services/activity/activity_private.h>
-#include <pbl/services/activity/health_permission.h>
-#include <pbl/services/alarms/alarm.h>
-#include <pbl/services/blob_db/health_db.h>
-#include <pbl/services/hrm/hrm_manager_private.h>
-#include <pbl/services/protobuf_log/protobuf_log.h>
-#include <pbl/services/protobuf_log/protobuf_log_hr.h>
-#include <pbl/services/time.h>
-#include <pbl/services/vibe_pattern.h>
 #include <pbl/util/base64.h>
 #include <pbl/util/math.h>
 #include <pbl/util/testing.h>
@@ -36,8 +23,21 @@
 #include <applib/health_service.h>
 #include <kernel/events.h>
 #include <kernel/pebble_tasks.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_algorithm.h>
+#include <pebble/services/activity/activity_calculators.h>
+#include <pebble/services/activity/activity_insights.h>
+#include <pebble/services/activity/activity_private.h>
+#include <pebble/services/activity/health_permission.h>
+#include <pebble/services/alarms/alarm.h>
+#include <pebble/services/battery/battery_charger.h>
+#include <pebble/services/blob_db/health_db.h>
+#include <pebble/services/hrm/hrm_manager_private.h>
+#include <pebble/services/protobuf_log/protobuf_log.h>
+#include <pebble/services/protobuf_log/protobuf_log_hr.h>
+#include <pebble/services/time.h>
+#include <pebble/services/vibe_pattern.h>
 #include <syscall/syscall.h>
-#include <system/status_errno.h>
 
 PBL_LOG_MODULE_DEFINE(service_activity, CONFIG_SERVICE_ACTIVITY_LOG_LEVEL);
 
@@ -55,7 +55,7 @@ ActivityState *activity_private_state(void) {
 
 // ------------------------------------------------------------------------------------------------
 bool activity_is_hrm_present(void) {
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   if (!s_activity_initialized) {
     return false;
   }
@@ -70,7 +70,7 @@ static bool prv_activity_allowed_to_be_enabled(void) {
 }
 
 // ------------------------------------------------------------------------------------------------
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
 // Get the HRM measurement period in seconds based on the user's setting
 static uint32_t prv_get_hrm_period_sec(void) {
   switch (activity_prefs_get_hrm_measurement_interval()) {
@@ -91,7 +91,7 @@ static uint32_t prv_get_hrm_period_sec(void) {
 // If necessary, change the sampling period of our heart rate subscription
 // @param[in] now_ts number of seconds the system has been running (from time_get_uptime_seconds())
 static void prv_heart_rate_subscription_update(uint32_t now_ts) {
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   // If measurement interval is disabled, ensure we're not sampling and skip
   if (activity_prefs_get_hrm_measurement_interval() == HRMonitoringInterval_Disabled) {
     if (s_activity_state.hr.currently_sampling) {
@@ -170,12 +170,12 @@ static void prv_heart_rate_subscription_update(uint32_t now_ts) {
     s_activity_state.hr.toggled_sampling_at_ts = now_ts;
     PBL_LOG_DBG("Changed HR sampling period to %" PRIu32 " sec", desired_interval_sec);
   }
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 }
 
 // ------------------------------------------------------------------------------------------------
 // Kernel BG callback called by the Heart Rate Manager when new data arrives
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
 PBL_T_STATIC void prv_hrm_subscription_cb(PebbleHRMEvent *hrm_event, void *context) {
   PBL_LOG_DBG("Got HR event: %d", (int)hrm_event->event_type);
   if (hrm_event->event_type == HRMEvent_BPM) {
@@ -236,12 +236,12 @@ PBL_T_STATIC void prv_hrm_subscription_cb(PebbleHRMEvent *hrm_event, void *conte
     prv_heart_rate_subscription_update(now_uptime_ts);
   }
 }
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 
 // ---------------------------------------------------------------------------------------
 // Init heart rate support
 static void prv_heart_rate_init(void) {
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   // Subscribe to HRM data
   s_activity_state.hr.currently_sampling = false;
   s_activity_state.hr.toggled_sampling_at_ts = time_get_uptime_seconds();
@@ -252,21 +252,21 @@ static void prv_heart_rate_init(void) {
 
   s_activity_state.hr.log_session = protobuf_log_hr_create(nullptr);
   PBL_ASSERTN(s_activity_state.hr.log_session != nullptr);
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 }
 
 // ---------------------------------------------------------------------------------------
 // De-init heart rate support
 static void prv_heart_rate_deinit(void) {
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   sys_hrm_manager_unsubscribe(s_activity_state.hr.hrm_session);
   protobuf_log_session_delete(s_activity_state.hr.log_session);
   activity_metrics_prv_reset_hr_stats();
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 }
 
 // ------------------------------------------------------------------------------------------------
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
 // Get the SpO2 measurement period in seconds based on the user's setting
 static uint32_t prv_get_spo2_period_sec(void) {
   switch (activity_prefs_get_spo2_measurement_interval()) {
@@ -285,7 +285,7 @@ static uint32_t prv_get_spo2_period_sec(void) {
 // Switch our SpO2 session between sampling and dormant. A dormant session asks for no features at
 // all, so the manager ignores it: it otherwise treats a never-served subscriber as due, which would
 // light the red/IR LED at boot (and again every OFF period) with no measurement window open.
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
 static void prv_spo2_set_sampling(bool sampling, uint32_t now_ts) {
   bool success = sys_hrm_manager_set_features(s_activity_state.spo2.hrm_session,
                                               sampling ? HRMFeature_SpO2 : (HRMFeature)0);
@@ -303,21 +303,21 @@ static void prv_spo2_set_sampling(bool sampling, uint32_t now_ts) {
   }
   PBL_LOG_DBG("Changed SpO2 sampling period to %" PRIu32 " sec", interval_sec);
 }
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 
 // ------------------------------------------------------------------------------------------------
 // SpO2 needs static conditions: the wearer must not have been walking in the last minute.
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
 static bool prv_spo2_wearer_is_still(void) {
   return s_activity_state.last_minute_steps <= ACTIVITY_SPO2_MAX_STEPS_PER_MIN;
 }
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 
 // ------------------------------------------------------------------------------------------------
 // If necessary, change the sampling period of our SpO2 subscription. Mirrors the heart rate
 // scheduler but runs on its own independent interval.
 static void prv_spo2_subscription_update(uint32_t now_ts) {
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   // If SpO2 monitoring is disabled (master toggle off or "Disabled" interval), make sure
   // we're not sampling and skip.
   if (!activity_prefs_spo2_is_enabled() ||
@@ -383,12 +383,12 @@ static void prv_spo2_subscription_update(uint32_t now_ts) {
         !s_activity_state.spo2.currently_sampling && !watch_is_flat && !hrm_offwrist;
     prv_spo2_set_sampling(should_be_sampling, now_ts);
   }
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 }
 
 // ------------------------------------------------------------------------------------------------
 // Kernel BG callback called by the Heart Rate Manager when new SpO2 data arrives
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
 PBL_T_STATIC void prv_spo2_subscription_cb(PebbleHRMEvent *hrm_event, void *context) {
   if (hrm_event->event_type != HRMEvent_SpO2) {
     return;
@@ -418,12 +418,12 @@ PBL_T_STATIC void prv_spo2_subscription_cb(PebbleHRMEvent *hrm_event, void *cont
   // Modify our sampling period now if necessary
   prv_spo2_subscription_update(time_get_uptime_seconds());
 }
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 
 // ---------------------------------------------------------------------------------------
 // Init SpO2 support
 static void prv_spo2_init(void) {
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   s_activity_state.spo2.currently_sampling = false;
   s_activity_state.spo2.toggled_sampling_at_ts = time_get_uptime_seconds();
   // Dormant until a measurement window opens (see prv_spo2_set_sampling).
@@ -431,15 +431,15 @@ static void prv_spo2_init(void) {
       INSTALL_ID_INVALID, ACTIVITY_HRM_SUBSCRIPTION_OFF_PERIOD_SEC, 0 /*expire_s*/, (HRMFeature)0,
       false /*low_latency*/, prv_spo2_subscription_cb, nullptr);
   PBL_ASSERTN(s_activity_state.spo2.hrm_session != HRM_INVALID_SESSION_REF);
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 }
 
 // ---------------------------------------------------------------------------------------
 // De-init SpO2 support
 static void prv_spo2_deinit(void) {
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   sys_hrm_manager_unsubscribe(s_activity_state.spo2.hrm_session);
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
 }
 
 // ----------------------------------------------------------------------------------------------
@@ -555,7 +555,7 @@ static void prv_settings_rewrite_cb(struct pbl_settings_file *old_file,
 // Migrate settings from an earlier version now if necessary
 static struct pbl_settings_file *prv_settings_migrate(struct pbl_settings_file *file,
                                                       uint16_t *written_version) {
-  status_t result = E_ERROR;
+  int result;
 
   ActivitySettingsKey key = ActivitySettingsKeyStepCountHistory;
   if (!pbl_settings_exists(file, &key, sizeof(key))) {
@@ -565,9 +565,8 @@ static struct pbl_settings_file *prv_settings_migrate(struct pbl_settings_file *
 
   // See which version we are on
   key = ActivitySettingsKeyVersion;
-  result = status_from_errno(
-      pbl_settings_get(file, &key, sizeof(key), written_version, sizeof(*written_version)));
-  if (result != S_SUCCESS) {
+  result = pbl_settings_get(file, &key, sizeof(key), written_version, sizeof(*written_version));
+  if (result < 0) {
     // Version 1 had no settings key in it.
     *written_version = 1;
   }
@@ -584,16 +583,16 @@ static struct pbl_settings_file *prv_settings_migrate(struct pbl_settings_file *
   if ((version == 1) || (version == 2)) {
     // Both older versions store metric values as uint16_t, so re-create the file (at the new,
     // bigger size in the version 1 case) while widening metric records to uint32_t.
-    result = status_from_errno(pbl_settings_rewrite(file, prv_settings_rewrite_cb, nullptr));
-    if (result != S_SUCCESS) {
-      PBL_LOG_ERR("Failure %" PRIi32 " while re-writing setting file", (int32_t)result);
+    result = pbl_settings_rewrite(file, prv_settings_rewrite_cb, nullptr);
+    if (result < 0) {
+      PBL_LOG_ERR("Failure %d while re-writing setting file", result);
     }
   } else {
     // If the version is totally unexpected, remove the file and create a new one
     PBL_LOG_ERR("Unknown settings file version %" PRIu16 "", version);
   }
 
-  if (result != S_SUCCESS) {
+  if (result < 0) {
     // Delete the old file and create a new one if migration failed
     activity_private_settings_close(file);
     pbl_fs_unlink(ACTIVITY_SETTINGS_FILE_NAME);
@@ -820,7 +819,7 @@ static void prv_collect_raw_samples(AccelRawData *accel_data, uint32_t num_sampl
         .version = ACTIVITY_RAW_SAMPLES_VERSION,
         .session_id = s_activity_state.sample_collection_session_id,
         .len = sizeof(ActivityRawSamplesRecord),
-        .time_local = time_utc_to_local(pbl_realtime()),
+        .time_local = pbl_tz_utc_to_local(pbl_realtime()),
         .num_samples = data->run_size,
       };
       if (data->first_record) {
@@ -1345,7 +1344,7 @@ bool activity_get_sessions(uint32_t *session_entries, ActivitySession *sessions)
   pbl_mutex_lock(&s_activity_state.mutex, PBL_FOREVER);
   {
     uint32_t num_sessions_to_return =
-        MIN(*session_entries, s_activity_state.activity_sessions_count);
+        PBL_MIN(*session_entries, s_activity_state.activity_sessions_count);
 
     memcpy(sessions, s_activity_state.activity_sessions,
            num_sessions_to_return * sizeof(ActivitySession));
@@ -1424,7 +1423,7 @@ bool activity_get_minute_history(HealthMinuteData *minute_data, uint32_t *num_re
 
   // Fetch in bounded chunks into kernel memory, padding gaps between chunks with invalid records
   while (written < requested) {
-    const uint32_t chunk = MIN(requested - written, ACTIVITY_MINUTE_HISTORY_CHUNK_RECORDS);
+    const uint32_t chunk = PBL_MIN(requested - written, ACTIVITY_MINUTE_HISTORY_CHUNK_RECORDS);
     ActivityMinuteHistoryRequest *req = pbl_zalloc(sizeof(*req) + chunk * sizeof(HealthMinuteData));
     if (!req) {
       success = (written > 0);
@@ -1454,7 +1453,7 @@ bool activity_get_minute_history(HealthMinuteData *minute_data, uint32_t *num_re
       } else {
         memset(&minute_data[written], 0xFF, gap * sizeof(HealthMinuteData));
         written += gap;
-        const uint32_t n = MIN(req->num_records, requested - written);
+        const uint32_t n = PBL_MIN(req->num_records, requested - written);
         memcpy(&minute_data[written], req->minute_data, n * sizeof(HealthMinuteData));
         written += n;
         next_utc = first_utc + (time_t)written * PBL_SEC_PER_MIN;
@@ -1662,7 +1661,7 @@ bool activity_test_feed_samples(AccelRawData *data, uint32_t num_samples) {
       sys_psleep(1); // Wait for kernelBG to process prior data
     }
 
-    uint32_t chunk_size = MIN(CONFIG_SERVICE_ACTIVITY_BATCH_SAMPLES, num_samples);
+    uint32_t chunk_size = PBL_MIN(CONFIG_SERVICE_ACTIVITY_BATCH_SAMPLES, num_samples);
 
     // Allocate space for the samples
     uint16_t req_size = sizeof(ActivityFeedSamples) + chunk_size * sizeof(AccelRawData);

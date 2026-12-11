@@ -8,19 +8,18 @@
 
 #ifndef CONFIG_SCRATCH_HEAP_SHARED
 
+#include <pbl/devicetree/reserved_memory.h>
 #include <pbl/drivers/ram.h>
 #include <pbl/kernel/cache.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/util/bits.h>
 #include <pbl/util/math.h>
 
-#include <devicetree/reserved_memory.h>
-
 // First fit in granules. Both maps are in internal RAM, so nothing of the heap is kept in the
 // memory itself, which is only powered while something is allocated.
 #define GRANULE  1024U
 #define GRANULES (CONFIG_SCRATCH_HEAP_SIZE / GRANULE)
-#define WORDS    ((GRANULES + 31U) / 32U)
+#define WORDS    PBL_DIV_ROUND_UP(GRANULES, 32U)
 
 static uint32_t s_used[WORDS];
 // Last granule of each block
@@ -45,7 +44,7 @@ static size_t prv_total(void) {
   size_t size;
 
   pbl_ram_get_region(EXTRAM, &base, &size);
-  return MIN(GRANULES, size / GRANULE);
+  return PBL_MIN(GRANULES, size / GRANULE);
 }
 
 static bool prv_test(const uint32_t *map, size_t i) {
@@ -69,8 +68,8 @@ static void prv_set(uint32_t *map, size_t i, bool set) {
     return;
   }
 
-  for (size_t i = (MAX(rbase, base) - base) / GRANULE;
-       i < (MIN(rend, end) - base + GRANULE - 1U) / GRANULE; i++) {
+  for (size_t i = (PBL_MAX(rbase, base) - base) / GRANULE;
+       i < PBL_DIV_ROUND_UP(PBL_MIN(rend, end) - base, GRANULE); i++) {
     if (!prv_test(s_used, i)) {
       prv_set(s_used, i, true);
       prv_set(s_last, i, true);
@@ -107,7 +106,7 @@ static size_t prv_find(size_t n, size_t *largest) {
       continue;
     }
     run = prv_test(s_used, i) ? 0U : run + 1U;
-    *largest = MAX(*largest, run);
+    *largest = PBL_MAX(*largest, run);
     if ((n > 0U) && (run == n)) {
       return i + 1U - n;
     }
@@ -118,7 +117,7 @@ static size_t prv_find(size_t n, size_t *largest) {
 }
 
 void *pbl_scratch_malloc(size_t size) {
-  const size_t n = (size + GRANULE - 1U) / GRANULE;
+  const size_t n = PBL_DIV_ROUND_UP(size, GRANULE);
   size_t largest;
   size_t first;
 
@@ -140,7 +139,7 @@ void *pbl_scratch_malloc(size_t size) {
   prv_set(s_last, first + n - 1U, true);
   s_allocations++;
   s_used_granules += n;
-  s_peak_granules = MAX(s_peak_granules, s_used_granules);
+  s_peak_granules = PBL_MAX(s_peak_granules, s_used_granules);
   pbl_mutex_unlock(&s_lock);
 
   return (void *)(prv_base() + first * GRANULE);

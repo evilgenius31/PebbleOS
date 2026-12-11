@@ -4,13 +4,13 @@
 #include <stdint.h>
 #include <stdio.h>
 
-#include <pbl/drivers/mag.h>
+#include <pbl/drivers/sensor.h>
 #include <pbl/kernel/time.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/evented_timer.h>
 
 #include <applib/app.h>
 #include <applib/app_malloc.h>
+#include <applib/app_timer.h>
 #include <applib/ui/app_window_stack.h>
 #include <applib/ui/text_layer.h>
 #include <applib/ui/window.h>
@@ -33,7 +33,7 @@ typedef enum {
   STATE_RESULT,
 } TestState;
 
-static EventedTimerID s_timer;
+static AppTimer *s_timer;
 
 typedef struct {
   Window window;
@@ -63,14 +63,20 @@ typedef struct {
 static void prv_update_display(void *context) {
   AppData *data = context;
 
-  MagData sample;
-  int ret = pbl_mag_peek(MAG, &sample);
+  int32_t nt[3];
+  int ret = pbl_sensor_read(MAG, PBL_SENSOR_SPEC(PBL_SENSOR_MAGN), 1000000000U, nt, nullptr);
 
   if (ret != 0) {
     snprintf(data->status_string, sizeof(data->status_string), "MAG ERROR:\n%d", ret);
     text_layer_set_text(&data->status, data->status_string);
     return;
   }
+
+  const struct {
+    int16_t x;
+    int16_t y;
+    int16_t z;
+  } sample = {(int16_t)(nt[0] / 100), (int16_t)(nt[1] / 100), (int16_t)(nt[2] / 100)};
 
   // Log raw magnetometer samples at debug level
   PBL_LOG_DBG("Mag (mG): X:%" PRIi16 " Y:%" PRIi16 " Z:%" PRIi16, sample.x, sample.y, sample.z);
@@ -179,7 +185,8 @@ static void prv_handle_init(void) {
   app_state_set_user_data(data);
 
   // Initialize magnetometer
-  (void)pbl_mag_set_sampling_interval(MAG, 50000U, nullptr);
+  (void)pbl_sensor_attr_set(MAG, PBL_SENSOR_SPEC(PBL_SENSOR_MAGN),
+                            PBL_SENSOR_ATTR_SAMPLING_FREQUENCY, &(int32_t){20000});
 
   Window *window = &data->window;
   window_init(window, "");
@@ -206,13 +213,13 @@ static void prv_handle_init(void) {
 
   app_window_stack_push(window, true /* Animated */);
 
-  s_timer =
-      evented_timer_register(SAMPLE_INTERVAL_MS, true /* repeating */, prv_update_display, data);
+  s_timer = app_timer_register_repeatable(SAMPLE_INTERVAL_MS, prv_update_display, data, true);
 }
 
 static void prv_handle_deinit(void) {
-  evented_timer_cancel(s_timer);
-  (void)pbl_mag_set_sampling_interval(MAG, 0U, nullptr);
+  app_timer_cancel(s_timer);
+  (void)pbl_sensor_attr_set(MAG, PBL_SENSOR_SPEC(PBL_SENSOR_MAGN),
+                            PBL_SENSOR_ATTR_SAMPLING_FREQUENCY, &(int32_t){0});
 }
 
 static void s_main(void) {

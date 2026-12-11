@@ -5,22 +5,22 @@
 #include <pbl/kernel/fatal.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/syscall.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_algorithm.h>
-#include <pbl/services/activity/activity_insights.h>
-#include <pbl/services/activity/activity_private.h>
-#include <pbl/services/activity/health_permission.h>
-#include <pbl/services/alarms/alarm.h>
-#include <pbl/services/time.h>
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
 
 #include <applib/data_logging.h>
 #include <applib/health_service.h>
 #include <kernel/events.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_algorithm.h>
+#include <pebble/services/activity/activity_insights.h>
+#include <pebble/services/activity/activity_private.h>
+#include <pebble/services/activity/health_permission.h>
+#include <pebble/services/alarms/alarm.h>
+#include <pebble/services/time.h>
 #include <syscall/syscall.h>
-#include <system/status_errno.h>
 
 PBL_LOG_MODULE_DECLARE(service_activity, CONFIG_SERVICE_ACTIVITY_LOG_LEVEL);
 
@@ -67,7 +67,7 @@ void activity_sessions_prv_remove_out_of_range_activity_sessions(time_t utc_sec,
 
     // This one needs to be removed
     uint32_t remaining = *session_entries - i - 1;
-    memcpy(&sessions[i], &sessions[i + 1], remaining * sizeof(*sessions));
+    memmove(&sessions[i], &sessions[i + 1], remaining * sizeof(*sessions));
     (*session_entries)--;
     num_sessions_to_clear++;
     i--;
@@ -240,7 +240,7 @@ unlock:
 // Send an activity session (including sleep sessions) to data logging
 void activity_sessions_prv_send_activity_session_to_data_logging(ActivitySession *session) {
   ActivityState *state = activity_private_state();
-  time_t start_local = time_utc_to_local(session->start_utc);
+  time_t start_local = pbl_tz_utc_to_local(session->start_utc);
   ActivitySessionDataLoggingRecord dls_record = {
     .version = ACTIVITY_SESSION_LOGGING_VERSION,
     .size = sizeof(ActivitySessionDataLoggingRecord),
@@ -331,20 +331,20 @@ static bool prv_compute_sleep_stats(time_t now_utc, time_t min_end_utc, time_t m
       }
       // Only regular sleep (not naps) should affect the enter and exit times
       if (session->type == ActivitySessionType_Sleep) {
-        stats->enter_utc = (stats->enter_utc != 0) ? MIN(session->start_utc, stats->enter_utc)
+        stats->enter_utc = (stats->enter_utc != 0) ? PBL_MIN(session->start_utc, stats->enter_utc)
                                                    : session->start_utc;
         if ((session_exit_utc > stats->today_exit_utc) && (session_exit_utc <= max_end_utc)) {
           stats->today_exit_utc = session_exit_utc;
         }
       }
-      stats->last_exit_utc = MAX(session_exit_utc, stats->last_exit_utc);
+      stats->last_exit_utc = PBL_MAX(session_exit_utc, stats->last_exit_utc);
     } else if ((session->type == ActivitySessionType_RestfulSleep) ||
                (session->type == ActivitySessionType_RestfulNap)) {
       if (session_exit_utc <= max_end_utc) {
         // Accumulate restful sleep stats
         stats->restful_minutes += session->length_min;
       }
-      stats->last_deep_exit_utc = MAX(stats->last_deep_exit_utc, session_exit_utc);
+      stats->last_deep_exit_utc = PBL_MAX(stats->last_deep_exit_utc, session_exit_utc);
     }
   }
 
@@ -590,9 +590,9 @@ static void prv_log_activities(time_t now_utc) {
     if (file) {
       for (int i = 0; i < ActivityClassCount; i++) {
         ActivityClassParams *params = &class_settings[i];
-        status_t result = status_from_errno(pbl_settings_set(
-            file, &params->key, sizeof(params->key), params->exit_utc, sizeof(*params->exit_utc)));
-        if (result != S_SUCCESS) {
+        int result = pbl_settings_set(file, &params->key, sizeof(params->key), params->exit_utc,
+                                      sizeof(*params->exit_utc));
+        if (result < 0) {
           PBL_LOG_ERR("Error saving last event time");
         }
       }
@@ -622,16 +622,16 @@ void activity_sessions_prv_init(struct pbl_settings_file *file, time_t utc_now) 
   }
 
   // Read in the stored activities
-  status_t result = status_from_errno(pbl_settings_get(
-      file, &key, sizeof(key), state->activity_sessions, sizeof(state->activity_sessions)));
-  if (result != S_SUCCESS) {
+  int result = pbl_settings_get(file, &key, sizeof(key), state->activity_sessions,
+                                sizeof(state->activity_sessions));
+  if (result < 0) {
     return;
   }
 
   // Scan to see how many valid activities we have.
   ActivitySession *session = state->activity_sessions;
   ActivitySession null_session = {};
-  for (unsigned i = 0; i < ARRAY_LENGTH(state->activity_sessions); i++, session++) {
+  for (unsigned i = 0; i < PBL_ARRAY_SIZE(state->activity_sessions); i++, session++) {
     if (!memcmp(session, &null_session, sizeof(null_session))) {
       // Empty session detected, we are done
       break;

@@ -123,7 +123,7 @@ void arch_mpu_enable(void) {
 void arm_mpu_region_encode(unsigned int slot, const struct pbl_mpu_region *region, uint32_t *rbar,
                            uint32_t *attr) {
   PBL_ASSERTN((region->base & 0x1f) == 0);
-  PBL_ASSERTN((region->attr & PBL_MPU_ACCESS_MSK) < ARRAY_LENGTH(s_access_to_ap));
+  PBL_ASSERTN((region->attr & PBL_MPU_ACCESS_MSK) < PBL_ARRAY_SIZE(s_access_to_ap));
 
   const BlockLayout layout = compute_block_layout(region->base, region->size);
 
@@ -134,6 +134,22 @@ void arm_mpu_region_encode(unsigned int slot, const struct pbl_mpu_region *regio
           ((region->attr & PBL_MPU_SHAREABLE) ? ARM_MPU_RASR_S : 0U) |
           ((uint32_t)layout.disabled_subregions << ARM_MPU_RASR_SRD_POS) |
           (get_size_field(layout.block_size) << ARM_MPU_RASR_SIZE_POS) | ARM_MPU_RASR_ENABLE;
+}
+
+// The smallest block holding the range has the finest subregions to round it out to
+void arch_mpu_region_cover(uintptr_t *base, size_t *size) {
+  const uintptr_t end = *base + *size;
+
+  for (uint32_t block = MPU_ARMV7M_MIN_REGION_SIZE; block <= MPU_ARMV7M_MAX_REGION_SIZE;
+       block <<= 1) {
+    const uint32_t subregion = block / MPU_ARMV7M_NUM_SUBREGIONS;
+
+    if ((*base & ~(uintptr_t)(block - 1U)) == ((end - 1U) & ~(uintptr_t)(block - 1U))) {
+      *base &= ~(uintptr_t)(subregion - 1U);
+      *size = ((end + subregion - 1U) & ~(uintptr_t)(subregion - 1U)) - *base;
+      return;
+    }
+  }
 }
 
 void arch_mpu_region_set(unsigned int slot, const struct pbl_mpu_region *region) {

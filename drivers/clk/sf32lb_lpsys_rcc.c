@@ -5,7 +5,8 @@
 #include <stdint.h>
 
 #include <pbl/devicetree.h>
-#include <pbl/drivers/clk/sf32lb.h>
+#include <pbl/drivers/clk/sf32lb_lpsys_rcc.h>
+#include <pbl/kernel/compiler.h>
 #include <pbl/kernel/mmio.h>
 #include <pbl/util/bits.h>
 #include <pbl/util/math.h>
@@ -19,16 +20,8 @@
 #define PCLK_MAX_HZ    24000000U
 #define MILLIHZ_PER_HZ 1000U
 
-struct pbl_clk_sf32lb_lpsys_rcc {
-  struct pbl_clk_controller ctrl;
-  uintptr_t base;
-  struct pbl_clk hrc48;
-  struct pbl_clk hxt48;
-  const struct pbl_clk_assigned *assigned;
-};
-
 static const struct pbl_clk_sf32lb_lpsys_rcc *prv_rcc(const struct pbl_clk_controller *ctrl) {
-  return container_of(ctrl, const struct pbl_clk_sf32lb_lpsys_rcc, ctrl);
+  return PBL_CONTAINER_OF(ctrl, const struct pbl_clk_sf32lb_lpsys_rcc, ctrl);
 }
 
 // LPSYS registers only answer while it is awake
@@ -55,7 +48,7 @@ static int prv_get_rate(const struct pbl_clk_controller *ctrl, uint32_t id, uint
 
   switch (id) {
     case SF32LB52_LPSYS_CLK_HCLK:
-      *rate_mhz = parent_mhz / MAX(PBL_FIELD_GET(LPSYS_RCC_CFGR_HDIV1_MASK, cfgr), 1U);
+      *rate_mhz = parent_mhz / PBL_MAX(PBL_FIELD_GET(LPSYS_RCC_CFGR_HDIV1_MASK, cfgr), 1U);
       break;
     case SF32LB52_LPSYS_CLK_PCLK:
       *rate_mhz = parent_mhz >> PBL_FIELD_GET(LPSYS_RCC_CFGR_PDIV1_MASK, cfgr);
@@ -100,18 +93,14 @@ static int prv_get_parent(const struct pbl_clk_controller *ctrl, uint32_t id,
   }
 }
 
-static bool prv_same(const struct pbl_clk *a, const struct pbl_clk *b) {
-  return a->ctrl == b->ctrl && a->id == b->id;
-}
-
 static int prv_set_parent(const struct pbl_clk_controller *ctrl, uint32_t id,
                           const struct pbl_clk *parent) {
   const struct pbl_clk_sf32lb_lpsys_rcc *rcc = prv_rcc(ctrl);
   bool hxt48;
 
-  if (prv_same(parent, &rcc->hxt48)) {
+  if (pbl_clk_eq(parent, &rcc->hxt48)) {
     hxt48 = true;
-  } else if (prv_same(parent, &rcc->hrc48)) {
+  } else if (pbl_clk_eq(parent, &rcc->hrc48)) {
     hxt48 = false;
   } else {
     return -EINVAL;
@@ -173,7 +162,7 @@ static int prv_set_rate(const struct pbl_clk_controller *ctrl, uint32_t id, uint
     return -EINVAL;
   }
 
-  pdiv = (uint32_t)__builtin_ctz(div);
+  pdiv = (uint32_t)PBL_CTZ(div);
   if ((div & (div - 1U)) != 0U || pdiv > PDIV_MAX) {
     return -EINVAL;
   }
@@ -183,26 +172,18 @@ static int prv_set_rate(const struct pbl_clk_controller *ctrl, uint32_t id, uint
   return 0;
 }
 
-static int prv_init(const struct pbl_device *dev) {
+int pbl_clk_sf32lb_lpsys_rcc_init(const struct pbl_device *dev) {
   const struct pbl_clk_sf32lb_lpsys_rcc *rcc =
-      container_of(dev, const struct pbl_clk_sf32lb_lpsys_rcc, ctrl.dev);
+      PBL_CONTAINER_OF(dev, const struct pbl_clk_sf32lb_lpsys_rcc, ctrl.dev);
 
   return pbl_clk_assign(rcc->assigned);
 }
 
-static const struct pbl_clk_controller_ops s_ops = {
+const struct pbl_clk_controller_ops pbl_clk_sf32lb_lpsys_rcc_ops = {
   .get_rate = prv_get_rate,
   .get_parent = prv_get_parent,
   .set_parent = prv_set_parent,
   .set_rate = prv_set_rate,
 };
-
-#define PBL_CLK_SF32LB_LPSYS_RCC_DEFINE(sym, _name, _base, _hrc48, _hxt48, ...)                \
-  PBL_CLK_CONTROLLER_STATE_DEFINE(sym, SF32LB52_LPSYS_NUM_CLKS);                               \
-  PBL_CLK_ASSIGNED_DEFINE(sym##_assigned, __VA_ARGS__);                                        \
-  PBL_DEVICE_INSTANCE(sym, struct pbl_clk_sf32lb_lpsys_rcc, struct pbl_clk_controller, ctrl) { \
-    .ctrl = PBL_CLK_CONTROLLER_INIT(sym, _name, prv_init, nullptr, &s_ops), .base = (_base),   \
-    .hrc48 = _hrc48, .hxt48 = _hxt48, .assigned = sym##_assigned,                              \
-  }
 
 #include PBL_DT_INSTANCES(sifli_sf32lb52_lpsys_rcc)

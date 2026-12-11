@@ -7,9 +7,9 @@
 #include <stddef.h>
 #include <string.h>
 
+#include <pbl/analytics/analytics.h>
 #include <pbl/board/partitions.h>
 #include <pbl/drivers/flash.h>
-#include <pbl/kernel/assert.h>
 #include <pbl/kernel/compiler.h>
 #include <pbl/util/build_id.h>
 #include <pbl/util/string.h>
@@ -27,18 +27,19 @@ const FirmwareMetadata TINTIN_METADATA PBL_SECTION(".pbl_fw_version") = {
   .version_tag = PBL_VERSION_TAG,
   .version_short = PBL_VERSION_GIT_SHA,
 
-#ifdef CONFIG_RECOVERY_FW
+#ifdef CONFIG_FIRMWARE_METADATA_RECOVERY
   .is_recovery_firmware = true,
 #else
   .is_recovery_firmware = false,
 #endif
   .is_ble_firmware = false,
-#ifdef CONFIG_PBLBOOT
+#ifdef CONFIG_BOOT_PBLBOOT
   .is_dual_slot = true,
 #else
   .is_dual_slot = false,
 #endif
-#if defined(CONFIG_PBLBOOT) && CONFIG_FIRMWARE_SLOT == 0 && !defined(CONFIG_RECOVERY_FW)
+#if defined(CONFIG_BOOT_PBLBOOT) && CONFIG_FIRMWARE_SLOT == 0 && \
+    !defined(CONFIG_FIRMWARE_METADATA_RECOVERY)
   .is_slot_0 = true,
 #else
   .is_slot_0 = false,
@@ -50,6 +51,11 @@ const FirmwareMetadata TINTIN_METADATA PBL_SECTION(".pbl_fw_version") = {
   .metadata_version = FW_METADATA_CURRENT_STRUCT_VERSION,
 };
 
+static void prv_collect_version(void) {
+  PBL_ANALYTICS_SET_STRING(fw_version, TINTIN_METADATA.version_tag);
+}
+PBL_ANALYTICS_COLLECTOR_DEFINE(prv_collect_version);
+
 bool version_copy_running_fw_metadata(FirmwareMetadata *out_metadata) {
   if (out_metadata == nullptr) {
     return false;
@@ -60,7 +66,7 @@ bool version_copy_running_fw_metadata(FirmwareMetadata *out_metadata) {
 
 static bool prv_version_copy_flash_fw_metadata(FirmwareMetadata *out_metadata,
                                                uint32_t flash_address, bool check_crc) {
-#ifndef CONFIG_PBLBOOT
+#ifndef CONFIG_BOOT_PBLBOOT
   FirmwareDescription firmware_description =
       firmware_storage_read_firmware_description(flash_address);
 
@@ -88,9 +94,9 @@ static bool prv_version_copy_flash_fw_metadata(FirmwareMetadata *out_metadata,
 }
 
 bool version_copy_recovery_fw_metadata(FirmwareMetadata *out_metadata) {
-#if defined(CONFIG_QEMU) || defined(CONFIG_SOC_POSIX)
-  // QEMU and native builds have no recovery firmware. Report the running one,
-  // so the phone app does not treat the emulator as a watch without PRF.
+#ifdef CONFIG_BOOT_NONE
+  // Without a bootloader to start a recovery firmware, report the running one,
+  // so the phone app does not treat the watch as missing PRF.
   version_copy_running_fw_metadata(out_metadata);
   out_metadata->is_recovery_firmware = true;
   return true;
@@ -117,7 +123,7 @@ bool version_copy_recovery_fw_version(char *dest, const int dest_len_bytes) {
 }
 
 bool version_is_prf_installed(void) {
-#ifndef CONFIG_PBLBOOT
+#ifndef CONFIG_BOOT_PBLBOOT
   FirmwareDescription firmware_description =
       firmware_storage_read_firmware_description(PART_SAFE_FIRMWARE_OFFSET);
 
@@ -127,15 +133,6 @@ bool version_is_prf_installed(void) {
   FirmwareHeader header = firmware_storage_read_firmware_header(PART_SAFE_FIRMWARE_OFFSET);
   return firmware_storage_check_valid_firmware_header(PART_SAFE_FIRMWARE_OFFSET, &header);
 #endif
-}
-
-const uint8_t *version_get_build_id(size_t *out_len) {
-  if (out_len) {
-    *out_len = TINTIN_BUILD_ID.data_length;
-  }
-  PBL_ASSERTN(TINTIN_BUILD_ID.data_length == BUILD_ID_EXPECTED_LEN);
-
-  return &TINTIN_BUILD_ID.data[TINTIN_BUILD_ID.name_length];
 }
 
 void version_copy_build_id_hex_string(char *buffer, size_t buffer_bytes_left,

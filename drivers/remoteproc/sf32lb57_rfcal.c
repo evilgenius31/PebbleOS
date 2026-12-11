@@ -11,7 +11,6 @@
 #include <stdint.h>
 #include <string.h>
 
-#include <pbl/drivers/nvmem/sf32lb.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/delay.h>
 #include <pbl/kernel/malloc.h>
@@ -86,9 +85,8 @@
 #define RF_PWR_VERSION 0x01U
 #define RF_PWR_SIZE    0x100U
 
-// Factory RF calibration, efuse bank 1
-#define RF_CAL_OFFSET 32U
-#define RF_CAL_SIZE   20U
+// The factory calibration record, the RF calibration in its first 20 bytes
+#define RF_CAL_SIZE 32U
 
 struct rf_power_inf {
   uint8_t magic_num;
@@ -116,9 +114,6 @@ struct bt_rf_tx_pwr {
 
 static struct pbl_rproc_sf32lb__rf s_rf;
 
-static const struct pbl_nvmem_cell s_rf_cal_cell =
-    PBL_NVMEM_CELL(SF32LB57_EFUSE, RF_CAL_OFFSET, RF_CAL_SIZE);
-
 static void prv_or(uintptr_t addr, uint32_t val) {
   pbl_writel(pbl_readl(addr) | val, addr);
 }
@@ -136,7 +131,7 @@ static int8_t bt_rf_get_absolute_pwr_cal(uint8_t *edr_cal_flag, uint16_t *gain_f
   uint8_t cal[RF_CAL_SIZE];
   uint32_t word;
 
-  if (pbl_nvmem_cell_read(&s_rf_cal_cell, cal, sizeof(cal)) != 0) {
+  if (pbl_nvmem_cell_read(s_rf.cal, cal, sizeof(cal)) != 0) {
     return 1;
   }
 
@@ -152,7 +147,7 @@ static int8_t bt_rf_get_tmxcap_sel_efuse(uint8_t *tmxcap_sel_efuse_flag, uint32_
                                          uint32_t *tmxcal_sel39, uint32_t *tmxcal_sel78) {
   uint8_t cal[RF_CAL_SIZE];
 
-  if (pbl_nvmem_cell_read(&s_rf_cal_cell, cal, sizeof(cal)) != 0) {
+  if (pbl_nvmem_cell_read(s_rf.cal, cal, sizeof(cal)) != 0) {
     return 1;
   }
 
@@ -647,10 +642,10 @@ static uint32_t bt_rfc_init(void) {
   prv_and(PHY(TX_CTRL), ~BT_PHY_TX_CTRL_MMDIV_SEL);
   prv_or(PHY(TX_CTRL), PBL_FIELD_PREP(BT_PHY_TX_CTRL_MMDIV_SEL, 0x1));
 
-  for (i = 0; i < ARRAY_LENGTH(polar_pwr_tbl); i++)
+  for (i = 0; i < PBL_ARRAY_SIZE(polar_pwr_tbl); i++)
     pbl_writel(polar_pwr_tbl[i], s_rf.rfc + RFC_MEM_POLAR + i * 4U);
 
-  for (i = 0; i < ARRAY_LENGTH(dig_factor_tbl); i++)
+  for (i = 0; i < PBL_ARRAY_SIZE(dig_factor_tbl); i++)
     pbl_writel(dig_factor_tbl[i], s_rf.rfc + RFC_MEM_DIG_FACTOR + i * 4U);
 
   prv_or(RFC(INCCAL_REG1),
@@ -1761,7 +1756,7 @@ static uint32_t bt_rfc_txdc_cal(uint32_t rslt_start_addr) {
 
   pbl_writel(0x400, RFC(TMXBUF_GC_CP_FACTOR_0));
 
-  for (i = 0; i < ARRAY_LENGTH(dig_factor_tx_tbl); i++)
+  for (i = 0; i < PBL_ARRAY_SIZE(dig_factor_tx_tbl); i++)
     pbl_writel(dig_factor_tx_tbl[i], s_rf.rfc + RFC_MEM_DIG_FACTOR + i * 4U);
 
   prv_modify(RFC(TBB_REG), BT_RFC_TBB_REG_BRF_DAC_LSB_CNT_LV_MASK,
@@ -2296,11 +2291,11 @@ static uint32_t bt_rf_get_pwr_level_para(const struct bt_rf_tx_pwr *tbl, size_t 
 }
 
 static uint32_t bt_rf_iq_get_pwr_level_para(int8_t pwr) {
-  return bt_rf_get_pwr_level_para(rf_iq_value_table, ARRAY_LENGTH(rf_iq_value_table), pwr);
+  return bt_rf_get_pwr_level_para(rf_iq_value_table, PBL_ARRAY_SIZE(rf_iq_value_table), pwr);
 }
 
 static uint32_t bt_rf_polar_get_pwr_level_para(int8_t pwr) {
-  return bt_rf_get_pwr_level_para(rf_polar_value_table, ARRAY_LENGTH(rf_polar_value_table), pwr);
+  return bt_rf_get_pwr_level_para(rf_polar_value_table, PBL_ARRAY_SIZE(rf_polar_value_table), pwr);
 }
 
 static void rf_power_field_set(const struct rf_power_inf *inf, uint8_t index, uint32_t value) {
@@ -2405,7 +2400,7 @@ void pbl_rproc_sf32lb57__rf_cal(const struct pbl_rproc_sf32lb__rf *rf) {
     pbl_writel(0x400U * gain_factor2 / 256U, RFC(TMXBUF_GC_CP_FACTOR_2));
   }
 
-  for (i = 0; i < ARRAY_LENGTH(dig_factor_tx_tbl); i++)
+  for (i = 0; i < PBL_ARRAY_SIZE(dig_factor_tx_tbl); i++)
     pbl_writel(dig_factor_tx_tbl[i], s_rf.rfc + RFC_MEM_DIG_FACTOR + i * 4U);
 
   prv_and(RFC(MISC_CTRL_REG), ~BT_RFC_MISC_CTRL_REG_ADC_CLK_SEL_FRC_EN);

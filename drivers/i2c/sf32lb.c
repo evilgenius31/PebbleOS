@@ -11,7 +11,7 @@
 #include <pbl/kernel/idle.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/kernel/mmio.h>
-#include <pbl/soc/sf32lb/idle.h>
+#include <pbl/soc/sifli/idle.h>
 #include <pbl/util/bits.h>
 #include <pbl/util/math.h>
 #include <pbl/util/misc.h>
@@ -24,7 +24,7 @@
 #define IER_DMA (I2C_IER_DMADONEIE | I2C_IER_BEDIE | I2C_IER_MSDIE)
 
 static const struct pbl_i2c_sf32lb *prv_i2c(const struct pbl_i2c_bus *bus) {
-  return container_of(bus, const struct pbl_i2c_sf32lb, bus);
+  return PBL_CONTAINER_OF(bus, const struct pbl_i2c_sf32lb, bus);
 }
 
 static inline uint32_t prv_getreg(const struct pbl_i2c_sf32lb *i2c, uint32_t offset) {
@@ -177,7 +177,7 @@ static void prv_dma_chunk(const struct pbl_i2c_sf32lb *i2c) {
   uint32_t left = state->msgs[state->idx].len - state->pos;
   uint32_t cr = I2C_CR_DMAEN;
 
-  state->chunk = MIN(left, I2C_DNR_NDT_MASK);
+  state->chunk = PBL_MIN(left, I2C_DNR_NDT_MASK);
   if (state->chunk == left) {
     cr |= I2C_CR_LASTNACK;
     if (prv_is_last(state, state->idx)) {
@@ -388,11 +388,6 @@ static int prv_init(const struct pbl_i2c_bus *bus) {
     return -EINVAL;
   }
 
-  ret = pbl_device_init(&i2c->clk.ctrl->dev);
-  if (ret != 0) {
-    return ret;
-  }
-
   ret = pbl_clk_get_rate(&i2c->clk, &rate_mhz);
   if (ret != 0) {
     return ret;
@@ -410,11 +405,6 @@ static int prv_init(const struct pbl_i2c_bus *bus) {
       .src_addr = i2c->base + SF32LB52_I2C_FIFO_OFFSET,
       .src_addr_width = PBL_DMA_SLAVE_BUSWIDTH_1_BYTE,
     };
-
-    ret = pbl_device_init(&i2c->dma->ctrl->dev);
-    if (ret != 0) {
-      return ret;
-    }
 
     ret = pbl_dma_slave_config(i2c->dma, &cfg);
     if (ret != 0) {

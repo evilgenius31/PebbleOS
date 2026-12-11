@@ -3,7 +3,7 @@
 
 #include <errno.h>
 
-#include <pbl/drivers/spi.h>
+#include <pbl/drivers/spi/driver.h>
 #include <pbl/kernel/sem.h>
 #include <pbl/kernel/types.h>
 #include <pbl/logging/logging.h>
@@ -18,8 +18,8 @@ struct prv_sync {
   int status;
 };
 
-int pbl_spi_bus_init(const struct pbl_device *dev) {
-  const struct pbl_spi_bus *bus = container_of(dev, const struct pbl_spi_bus, dev);
+int pbl_spi_bus_dev_init(const struct pbl_device *dev) {
+  const struct pbl_spi_bus *bus = PBL_CONTAINER_OF(dev, const struct pbl_spi_bus, dev);
 
   *bus->state = (struct pbl_spi_bus_state){0};
   pbl_sem_init(&bus->state->lock, 1, 1);
@@ -35,9 +35,7 @@ static bool prv_cs_level(const struct pbl_spi_dev *dev, bool active) {
 static void prv_cs_set(const struct pbl_spi_dev *dev, bool active) {
   const struct pbl_gpio *cs = &dev->bus->cs_gpios[dev->cs];
 
-  if (pbl_gpio_is_connected(cs)) {
-    (void)pbl_gpio_set_raw(cs, prv_cs_level(dev, active));
-  }
+  (void)pbl_gpio_set_raw(cs, prv_cs_level(dev, active));
 }
 
 static void prv_end(const struct pbl_spi_bus *bus) {
@@ -98,12 +96,9 @@ int pbl_spi_setup(const struct pbl_spi_dev *dev) {
   }
 
   cs = &bus->cs_gpios[dev->cs];
-  if (!pbl_gpio_is_connected(cs)) {
-    return 0;
-  }
-
-  if (pbl_device_init(&cs->port->dev) != 0) {
-    return -ENODEV;
+  ret = pbl_gpio_init(cs);
+  if (ret != 0) {
+    return ret;
   }
 
   return pbl_gpio_configure(cs,
@@ -174,7 +169,7 @@ int pbl_spi_transfer(const struct pbl_spi_dev *dev, const struct pbl_spi_xfer *x
   pbl_sem_deinit(&sync.done);
 
   if (ret != 0) {
-    PBL_LOG_DBG("Transfer on %s failed (%d)", dev->bus->dev.name, ret);
+    PBL_LOG_DBG("Transfer on %s failed (%d)", pbl_device_name(&dev->bus->dev), ret);
   }
 
   return ret;

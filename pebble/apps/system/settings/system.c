@@ -12,18 +12,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <pbl/bluetooth/addr.h>
 #include <pbl/drivers/als.h>
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/fatal.h>
 #include <pbl/kernel/reboot.h>
 #include <pbl/kernel/work.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/blob_db/api.h>
-#include <pbl/services/bluetooth/local_id.h>
-#include <pbl/services/light.h>
-#include <pbl/services/stationary.h>
-#include <pbl/services/time.h>
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
 #include <pbl/util/time.h>
@@ -41,13 +36,20 @@
 #include <kernel/ui/modals/modal_manager.h>
 #include <mfg/mfg_info.h>
 #include <mfg/mfg_serials.h>
+#include <pebble/boot/version.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/blob_db/api.h>
+#include <pebble/services/bluetooth/handsfree.h>
+#include <pebble/services/bluetooth/local_id.h>
+#include <pebble/services/light.h>
+#include <pebble/services/stationary.h>
+#include <pebble/services/time.h>
 #include <process_management/app_manager.h>
 #include <resource/resource_ids.auto.h>
 #include <shell/normal/battery_ui.h>
 #include <shell/prefs.h>
 #include <shell/system_app_ids.auto.h>
 #include <syscall/syscall.h>
-#include <system/bootbits.h>
 #include <system/die.h>
 #include <system/version.h>
 
@@ -67,16 +69,25 @@ enum {
 enum {
   DebuggingItemCoreDumpNow = 0,
   DebuggingItemCoreDumpShortcut,
+#ifdef CONFIG_ALS
   DebuggingItemALSThreshold,
+#endif
 #ifdef CONFIG_ACCEL_SENSITIVITY
   DebuggingItemMotionSensitivity,
 #endif
+#ifdef CONFIG_SENSOR_ACCEL
   DebuggingItemAccelShakeLogInfo,
+#endif
+#ifdef CONFIG_VIBE
   DebuggingItemVibeLogInfo,
+#endif
   DebuggingItemSleepAlgorithm,
   DebuggingItemCompactSettingsDbs,
-#if defined(CONFIG_HRM) && defined(CONFIG_DEMO_APP_SPO2_TEST)
-  DebuggingItemSpO2Test,
+#if defined(CONFIG_SERVICE_HRM) && defined(CONFIG_DEMO_APP_HRM_TEST)
+  DebuggingItemHrmTest,
+#endif
+#ifdef CONFIG_SERVICE_BLUETOOTH_HANDSFREE
+  DebuggingItemHandsfreeCalls,
 #endif
   DebuggingItem_Count,
 };
@@ -145,10 +156,12 @@ typedef struct SettingsSystemData {
   MenuLayer menu_layer;
   StatusBarLayer status_layer;
 
+#ifdef CONFIG_ALS
   // ALS threshold data
   char als_threshold_buffer[16]; // Buffer for formatted ALS threshold
   char als_status_buffer[64];    // Buffer for NumberWindow label with status
   bool als_adjustment_active;    // Track if ALS adjustment is active
+#endif
 } SettingsSystemData;
 
 typedef enum {
@@ -295,14 +308,16 @@ static void prv_information_window_push(SettingsSystemData *data) {
   *info = (SystemInformationData){};
 
   bool success = version_copy_recovery_fw_version(info->recovery_version_string,
-                                                  ARRAY_LENGTH(info->recovery_version_string));
+                                                  PBL_ARRAY_SIZE(info->recovery_version_string));
   if (success == false) {
     info->recovery_version_string[0] = '\0';
   }
 
+  uint32_t boot_version = 0U;
+  (void)boot_version_get(&boot_version);
   snprintf(info->boot_version_string, sizeof(info->boot_version_string), "0x%08" PRIx32,
-           boot_version_read());
-  bt_local_id_copy_address_mac_string(info->bt_mac_addr);
+           boot_version);
+  bt_local_id_copy_address_string(info->bt_mac_addr);
 
   // Ensure OTP strings are null-terminated
   mfg_info_get_serialnumber(info->serial_string, MFG_SERIAL_NUMBER_SIZE + 1);
@@ -358,6 +373,7 @@ static void prv_maybe_trigger_core_dump() {
   app_confirmation_dialog_push(confirmation_dialog);
 }
 
+#ifdef CONFIG_ALS
 // ALS Threshold Settings
 /////////////////////////////
 
@@ -434,6 +450,7 @@ static void prv_als_threshold_menu_push(SettingsSystemData *data) {
   const bool animated = true;
   app_window_stack_push(&number_window->window, animated);
 }
+#endif // CONFIG_ALS
 
 // Motion Sensitivity Settings (Asterix/Obelix only)
 /////////////////////////////
@@ -450,12 +467,12 @@ static int prv_motion_sensitivity_get_selection_index() {
   const uint8_t sensitivity = shell_prefs_get_motion_sensitivity();
 
   // Find closest match
-  for (int i = 0; i < (int)ARRAY_LENGTH(s_motion_sensitivity_values); i++) {
+  for (int i = 0; i < (int)PBL_ARRAY_SIZE(s_motion_sensitivity_values); i++) {
     if (sensitivity <= s_motion_sensitivity_values[i]) {
       return i;
     }
   }
-  return ARRAY_LENGTH(s_motion_sensitivity_values) - 1;
+  return PBL_ARRAY_SIZE(s_motion_sensitivity_values) - 1;
 }
 
 static void prv_motion_sensitivity_menu_select(OptionMenu *option_menu, int selection,
@@ -471,7 +488,7 @@ static void prv_motion_sensitivity_menu_push(SettingsSystemData *data) {
   };
   const char *title = pbl_i18n_noop("Motion Sensitivity");
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
-                            ARRAY_LENGTH(s_motion_sensitivity_labels), true /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_motion_sensitivity_labels), true /* icons_enabled */,
                             s_motion_sensitivity_labels, data);
 }
 #endif
@@ -484,7 +501,7 @@ static const char *s_sleep_algorithm_labels[] = {
   pbl_i18n_noop("Kraepelin"),
   pbl_i18n_noop("van Hees"),
 };
-static_assert(ARRAY_LENGTH(s_sleep_algorithm_labels) == ActivitySleepAlgorithmCount);
+static_assert(PBL_ARRAY_SIZE(s_sleep_algorithm_labels) == ActivitySleepAlgorithmCount);
 
 static void prv_sleep_algorithm_menu_select(OptionMenu *option_menu, int selection, void *context) {
   if (selection >= 0 && selection < ActivitySleepAlgorithmCount) {
@@ -500,7 +517,7 @@ static void prv_sleep_algorithm_menu_push(SettingsSystemData *data) {
   const char *title = pbl_i18n_noop("Sleep Algorithm");
   settings_option_menu_push(title, OptionMenuContentType_SingleLine,
                             activity_prefs_get_sleep_algorithm(), &callbacks,
-                            ARRAY_LENGTH(s_sleep_algorithm_labels), true /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_sleep_algorithm_labels), true /* icons_enabled */,
                             s_sleep_algorithm_labels, data);
 }
 
@@ -521,16 +538,25 @@ static void prv_compact_settings_dbs(void) {
 static const char *s_debugging_titles[DebuggingItem_Count] = {
   [DebuggingItemCoreDumpNow] = pbl_i18n_noop("CoreDump now"),
   [DebuggingItemCoreDumpShortcut] = pbl_i18n_noop("CoreDump shortcut"),
+#ifdef CONFIG_ALS
   [DebuggingItemALSThreshold] = pbl_i18n_noop("ALS Threshold"),
+#endif
 #ifdef CONFIG_ACCEL_SENSITIVITY
   [DebuggingItemMotionSensitivity] = pbl_i18n_noop("Motion Sensitivity"),
 #endif
+#ifdef CONFIG_SENSOR_ACCEL
   [DebuggingItemAccelShakeLogInfo] = pbl_i18n_noop("Shake Log Info"),
+#endif
+#ifdef CONFIG_VIBE
   [DebuggingItemVibeLogInfo] = pbl_i18n_noop("Vibe Log Info"),
+#endif
   [DebuggingItemSleepAlgorithm] = pbl_i18n_noop("Sleep Algorithm"),
   [DebuggingItemCompactSettingsDbs] = pbl_i18n_noop("Compact Settings DBs"),
-#if defined(CONFIG_HRM) && defined(CONFIG_DEMO_APP_SPO2_TEST)
-  [DebuggingItemSpO2Test] = pbl_i18n_noop("SpO2 Test"),
+#if defined(CONFIG_SERVICE_HRM) && defined(CONFIG_DEMO_APP_HRM_TEST)
+  [DebuggingItemHrmTest] = pbl_i18n_noop("HRM Test"),
+#endif
+#ifdef CONFIG_SERVICE_BLUETOOTH_HANDSFREE
+  [DebuggingItemHandsfreeCalls] = pbl_i18n_noop("Hands-free Calls"),
 #endif
 };
 
@@ -541,11 +567,13 @@ static void prv_debugging_draw_row_callback(GContext *ctx, const Layer *cell_lay
 
   SettingsSystemData *data = (SettingsSystemData *)context;
 
+#ifdef CONFIG_ALS
   // Check if user canceled out of ALS adjustment (this gets called when we return to settings menu)
   if (data->als_adjustment_active) {
     data->als_adjustment_active = false;
     light_allow(true);
   }
+#endif
 
   const char *title = pbl_i18n_get(s_debugging_titles[cell_index->row], data);
   const char *subtitle_text = nullptr;
@@ -553,29 +581,44 @@ static void prv_debugging_draw_row_callback(GContext *ctx, const Layer *cell_lay
     subtitle_text = shell_prefs_can_coredump_on_request()
                         ? pbl_i18n_get("10 back-button presses", data)
                         : pbl_i18n_get("Disabled", data);
-  } else if (cell_index->row == DebuggingItemALSThreshold) {
+  }
+#ifdef CONFIG_ALS
+  else if (cell_index->row == DebuggingItemALSThreshold) {
     // Show current threshold value
     uint32_t current_threshold = backlight_get_ambient_threshold();
     snprintf(data->als_threshold_buffer, sizeof(data->als_threshold_buffer), "%" PRIu32,
              current_threshold);
     subtitle_text = data->als_threshold_buffer;
   }
+#endif
 #ifdef CONFIG_ACCEL_SENSITIVITY
   else if (cell_index->row == DebuggingItemMotionSensitivity) {
     subtitle_text = pbl_i18n_get(
         s_motion_sensitivity_labels[prv_motion_sensitivity_get_selection_index()], data);
   }
 #endif
+#ifdef CONFIG_SENSOR_ACCEL
   else if (cell_index->row == DebuggingItemAccelShakeLogInfo) {
     subtitle_text = shell_prefs_get_accel_shake_log_info_enabled() ? pbl_i18n_get("Enabled", data)
                                                                    : pbl_i18n_get("Disabled", data);
-  } else if (cell_index->row == DebuggingItemVibeLogInfo) {
+  }
+#endif
+#ifdef CONFIG_VIBE
+  else if (cell_index->row == DebuggingItemVibeLogInfo) {
     subtitle_text = shell_prefs_get_vibe_log_info_enabled() ? pbl_i18n_get("Enabled", data)
                                                             : pbl_i18n_get("Disabled", data);
-  } else if (cell_index->row == DebuggingItemSleepAlgorithm) {
+  }
+#endif
+  else if (cell_index->row == DebuggingItemSleepAlgorithm) {
     subtitle_text =
         pbl_i18n_get(s_sleep_algorithm_labels[activity_prefs_get_sleep_algorithm()], data);
   }
+#ifdef CONFIG_SERVICE_BLUETOOTH_HANDSFREE
+  else if (cell_index->row == DebuggingItemHandsfreeCalls) {
+    subtitle_text =
+        bt_handsfree_is_enabled() ? pbl_i18n_get("Enabled", data) : pbl_i18n_get("Disabled", data);
+  }
+#endif
   menu_cell_basic_draw(ctx, cell_layer, title, subtitle_text, nullptr);
 }
 
@@ -603,32 +646,43 @@ static void prv_debugging_select_callback(MenuLayer *menu_layer, MenuIndex *cell
     case DebuggingItemCoreDumpShortcut:
       shell_prefs_set_coredump_on_request(!shell_prefs_can_coredump_on_request());
       break;
+#ifdef CONFIG_ALS
     case DebuggingItemALSThreshold:
       prv_als_threshold_menu_push(data);
       break;
+#endif
 #ifdef CONFIG_ACCEL_SENSITIVITY
     case DebuggingItemMotionSensitivity:
       prv_motion_sensitivity_menu_push(data);
       break;
 #endif
+#ifdef CONFIG_SENSOR_ACCEL
     case DebuggingItemAccelShakeLogInfo:
       shell_prefs_set_accel_shake_log_info_enabled(!shell_prefs_get_accel_shake_log_info_enabled());
       break;
+#endif
+#ifdef CONFIG_VIBE
     case DebuggingItemVibeLogInfo:
       shell_prefs_set_vibe_log_info_enabled(!shell_prefs_get_vibe_log_info_enabled());
       break;
+#endif
     case DebuggingItemSleepAlgorithm:
       prv_sleep_algorithm_menu_push(data);
       break;
     case DebuggingItemCompactSettingsDbs:
       prv_compact_settings_dbs();
       break;
-#if defined(CONFIG_HRM) && defined(CONFIG_DEMO_APP_SPO2_TEST)
-    case DebuggingItemSpO2Test:
+#if defined(CONFIG_SERVICE_HRM) && defined(CONFIG_DEMO_APP_HRM_TEST)
+    case DebuggingItemHrmTest:
       app_manager_put_launch_app_event(&(AppLaunchEventConfig){
-        .id = APP_ID_SPO2_TEST,
+        .id = APP_ID_HRM_TEST,
         .common.reason = APP_LAUNCH_USER,
       });
+      break;
+#endif
+#ifdef CONFIG_SERVICE_BLUETOOTH_HANDSFREE
+    case DebuggingItemHandsfreeCalls:
+      bt_handsfree_set_enabled(!bt_handsfree_is_enabled());
       break;
 #endif
     default:
@@ -885,7 +939,7 @@ static void prv_draw_regulatory_marks_cell(GContext *ctx, const Layer *cell_laye
   GSize overall_size = GSize(MARK_PADDING * (num_marks + 1), 0);
   for (uint32_t i = 0; i < num_marks; i++) {
     const GSize mark_size = cd->regulatory_marks[start_idx + i]->bounds.size;
-    overall_size.h = MAX(overall_size.h, mark_size.h);
+    overall_size.h = PBL_MAX(overall_size.h, mark_size.h);
     overall_size.w += mark_size.w;
   }
   GRect regulatory_marks_rect = (GRect){.size = overall_size};
@@ -1287,7 +1341,20 @@ static void prv_push_kcc_window(SystemCertificationData *data) {
 // Callbacks for the main settings filter list menu.
 ////////////////////////////////////////////////////
 
+// Select pressed in the shutdown dialog, so its release confirms.
+static bool s_shutdown_pressed;
+
+static void prv_shutdown_press_cb(ClickRecognizerRef recognizer, void *context) {
+  s_shutdown_pressed = true;
+}
+
+// On release, as a key that wakes the system would wake it again if still held at power-off.
+// A release whose press came before the dialog is not a confirmation.
 static void prv_shutdown_confirm_cb(ClickRecognizerRef recognizer, void *context) {
+  if (!s_shutdown_pressed) {
+    return;
+  }
+
   actionable_dialog_pop((ActionableDialog *)context);
   pbl_power_off();
 }
@@ -1297,11 +1364,14 @@ static void prv_shutdown_back_cb(ClickRecognizerRef recognizer, void *context) {
 }
 
 static void prv_shutdown_click_provider(void *context) {
-  window_single_click_subscribe(BUTTON_ID_SELECT, prv_shutdown_confirm_cb);
+  window_raw_click_subscribe(BUTTON_ID_SELECT, prv_shutdown_press_cb, prv_shutdown_confirm_cb,
+                             nullptr);
   window_single_click_subscribe(BUTTON_ID_BACK, prv_shutdown_back_cb);
 }
 
 static void prv_shutdown_cb(void *data) {
+  s_shutdown_pressed = false;
+
   ActionableDialog *a_dialog = actionable_dialog_create("Shutdown");
   Dialog *dialog = actionable_dialog_get_dialog(a_dialog);
 

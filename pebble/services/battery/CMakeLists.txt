@@ -1,12 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Core Devices LLC
 # SPDX-License-Identifier: Apache-2.0
 
-set(sources battery_monitor.c)
-if((CONFIG_NRF_FUEL_GAUGE OR CONFIG_BATTERY_SOC_FUEL_GAUGE) AND
-   (NOT CONFIG_RECOVERY_FW OR CONFIG_MFG))
+set(sources battery_charger.c battery_monitor.c)
+if(CONFIG_SERVICE_BATTERY_STATE_STORE)
   list(APPEND sources battery_state_store.c)
 endif()
-if(CONFIG_NRF_FUEL_GAUGE)
+if(CONFIG_BATTERY_SOC_NRF_FUEL_GAUGE)
   list(APPEND sources
     nrf_fuel_gauge/battery_curve.c
     nrf_fuel_gauge/battery_state.c

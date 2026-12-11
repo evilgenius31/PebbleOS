@@ -11,7 +11,7 @@ on macOS, with the same steps in other words: see
 Build the firmware for the emulator and start it:
 
 ```shell
-pbl configure --board qemu_emery
+pbl configure --board qemu_pebble/m33
 pbl build
 pbl run
 ```
@@ -67,8 +67,8 @@ its backtrace:
     at ./kernel/sched.c:192
 #3  0x0014333a in pbl_msgq_get (q=0x2000cb24 <g_eventq_dflt>, msg=msg@entry=0x2000336c <s_host_task_stack+4972>,
     timeout=...) at ./kernel/msgq.c:81
-#4  0x00014bee in npl_pebble_eventq_get (evq=evq@entry=0x2000cb24 <g_eventq_dflt>, tmo=tmo@entry=4294967295)
-    at ./third_party/nimble/port/src/npl_os_pebble.c:31
+#4  0x00014bee in npl_pbl_eventq_get (evq=evq@entry=0x2000cb24 <g_eventq_dflt>, tmo=tmo@entry=4294967295)
+    at ./third_party/nimble/port/src/npl_os_pbl.c:31
 #5  0x00016270 in ble_npl_eventq_get (evq=0x2000cb24 <g_eventq_dflt>, tmo=4294967295)
     at ./third_party/nimble/port/include/nimble/nimble_npl_os.h:98
 #6  prv_host_task_main (unused=<optimized out>) at ./subsys/bluetooth/init.c:104
@@ -200,10 +200,10 @@ only that many breakpoints can be set at a time.
 
 ## In the native simulator
 
-Build a native board and run it under the debugger:
+Build the native board and run it under the debugger:
 
 ```shell
-pbl configure --board native_emery
+pbl configure --board native
 pbl build
 pbl debug
 ```

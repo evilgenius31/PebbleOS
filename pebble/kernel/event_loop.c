@@ -14,66 +14,65 @@
 #include <pbl/analytics/analytics.h>
 #include <pbl/console/console.h>
 #include <pbl/cron/cron.h>
-#include <pbl/drivers/battery.h>
 #include <pbl/kernel/time.h>
 #include <pbl/kernel/work.h>
 #include <pbl/mcu/fpu.h>
-#include <pbl/pp/transports/qemu.h>
-#include <pbl/services/battery/battery_monitor.h>
-#include <pbl/services/battery/battery_state.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/compositor/compositor.h>
-#include <pbl/services/debounced_connection_service.h>
-#include <pbl/services/ecompass.h>
-#include <pbl/services/event_service.h>
-#include <pbl/services/evented_timer.h>
-#include <pbl/services/firmware_update.h>
-#include <pbl/services/language_pack.h>
-#include <pbl/services/light.h>
-#include <pbl/services/music_internal.h>
-#include <pbl/services/put_bytes/put_bytes.h>
 #include <pbl/task_wdt/task_wdt.h>
 
 #include <applib/app_launch_reason.h>
 #include <applib/graphics/graphics.h>
 #include <applib/ui/ui.h>
-#include <comm/ble/kernel_le_client/kernel_le_client.h>
+#include <debug/qemu/serial.h>
 #include <kernel/input_buttons.h>
 #include <kernel/kernel_applib_state.h>
 #include <kernel/low_power.h>
 #include <kernel/panic.h>
 #include <kernel/ui/modals/modal_manager.h>
 #include <kernel/util/factory_reset.h>
+#include <pebble/boot/bootbit.h>
+#include <pebble/services/battery/battery_charger.h>
+#include <pebble/services/battery/battery_monitor.h>
+#include <pebble/services/battery/battery_state.h>
+#include <pebble/services/clock.h>
+#include <pebble/services/compositor/compositor.h>
+#include <pebble/services/debounced_connection_service.h>
+#include <pebble/services/ecompass.h>
+#include <pebble/services/event_service.h>
+#include <pebble/services/firmware_update.h>
+#include <pebble/services/language_pack.h>
+#include <pebble/services/light.h>
+#include <pebble/services/music_internal.h>
+#include <pebble/services/put_bytes/put_bytes.h>
 #include <process_management/app_install_manager.h>
 #include <process_management/app_manager.h>
 #include <process_management/app_run_state.h>
 #include <process_management/process_manager.h>
 #include <process_management/worker_manager.h>
 #ifdef CONFIG_SERVICE_MIC_STREAM
-#include <pbl/services/mic_stream.h>
+#include <pebble/services/mic_stream.h>
 #endif
 #ifdef CONFIG_TOUCH
-#include <pbl/services/touch/touch.h>
-#include <pbl/services/touch/touch_session.h>
+#include <pebble/services/touch/touch.h>
+#include <pebble/services/touch/touch_session.h>
 #endif
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/compiler.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/alarms/alarm.h>
-#include <pbl/services/app_fetch_endpoint.h>
-#include <pbl/services/notifications/alerts_preferences.h>
-#include <pbl/services/notifications/do_not_disturb.h>
-#include <pbl/services/runlevel.h>
-#include <pbl/services/stationary.h>
-#include <pbl/services/vibe_pattern.h>
-#include <pbl/services/wakeup.h>
+#include <pbl/util/math.h>
 #include <pbl/util/struct.h>
 
+#include <pebble/services/alarms/alarm.h>
+#include <pebble/services/app_fetch_endpoint.h>
+#include <pebble/services/notifications/alerts_preferences.h>
+#include <pebble/services/notifications/do_not_disturb.h>
+#include <pebble/services/runlevel.h>
+#include <pebble/services/stationary.h>
+#include <pebble/services/vibe_pattern.h>
+#include <pebble/services/wakeup.h>
 #include <shell/normal/app_idle_timeout.h>
 #include <shell/normal/watchface.h>
 #include <shell/prefs.h>
 #include <shell/shell_event_loop.h>
-#include <system/bootbits.h>
 #include <system/die.h>
 
 static const uint32_t FORCE_QUIT_HOLD_MS = 1500;
@@ -141,6 +140,31 @@ static bool s_force_quit_was_cancelled = false;
 #ifdef CONFIG_TOUCH
 //! Whether the current contact moved or formed a gesture.
 static bool s_touch_contact_engaged;
+
+static void prv_map_touch_to_app_framebuffer(TouchEvent *touch) {
+  GSize app_size;
+  app_manager_get_framebuffer_size(&app_size);
+  if (app_size.w <= 0 || app_size.h <= 0 ||
+      (app_size.w == PBL_DISPLAY_WIDTH && app_size.h == PBL_DISPLAY_HEIGHT)) {
+    return;
+  }
+
+  GRect dst = GRect((PBL_DISPLAY_WIDTH - app_size.w) / 2, (PBL_DISPLAY_HEIGHT - app_size.h) / 2,
+                    app_size.w, app_size.h);
+#if PBL_COLOR && defined(CONFIG_APP_SCALING) && defined(CONFIG_SHELL_PREFS)
+  if (shell_prefs_get_legacy_app_render_mode() >= LegacyAppRenderMode_ScalingNearest) {
+    dst = compositor_get_scaled_app_frame(app_size);
+  }
+#endif
+  if (dst.size.w <= 0 || dst.size.h <= 0) {
+    return;
+  }
+
+  const int32_t x = ((int32_t)(touch->x - dst.origin.x) * app_size.w) / dst.size.w;
+  const int32_t y = ((int32_t)(touch->y - dst.origin.y) * app_size.h) / dst.size.h;
+  touch->x = (int16_t)PBL_CLAMP(x, 0, app_size.w - 1);
+  touch->y = (int16_t)PBL_CLAMP(y, 0, app_size.h - 1);
+}
 #endif
 
 void launcher_cancel_force_quit(void) {
@@ -267,7 +291,7 @@ static PBL_NOINLINE void prv_minimal_event_handler(PebbleEvent *e) {
 
     case PEBBLE_BATTERY_STATE_CHANGE_EVENT:
       battery_monitor_handle_state_change_event(e->battery_state.new_state);
-#ifdef CONFIG_MAG
+#ifdef CONFIG_SENSOR_MAG
       ecompass_handle_battery_state_change_event(e->battery_state.new_state);
 #endif
       return;
@@ -284,7 +308,7 @@ static PBL_NOINLINE void prv_minimal_event_handler(PebbleEvent *e) {
 
     case PEBBLE_ACCEL_SHAKE_EVENT:
       if (backlight_is_motion_enabled()) {
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
         const bool dnd_suppresses_backlight =
             do_not_disturb_is_active() && !alerts_preferences_dnd_get_motion_backlight();
         if (!dnd_suppresses_backlight)
@@ -315,7 +339,7 @@ static PBL_NOINLINE void prv_minimal_event_handler(PebbleEvent *e) {
             (touch_nav_enabled() && (is_modal_focused || app_manager_is_watchface_running())) ||
             touch_app_nav_active() || touch_has_app_subscribers();
         bool dnd_suppresses_backlight = false;
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
         dnd_suppresses_backlight =
             do_not_disturb_is_active() && !alerts_preferences_dnd_get_touch_backlight();
 #endif
@@ -360,6 +384,9 @@ static PBL_NOINLINE void prv_minimal_event_handler(PebbleEvent *e) {
       // Stamp on every event so the whole gesture carries the Touchdown latch.
       TouchEvent touch = e->touch.event;
       touch_wake_gate_stamp(&touch, gate);
+      if (!is_modal_focused && !app_manager_is_watchface_running()) {
+        prv_map_touch_to_app_framebuffer(&touch);
+      }
       e->touch.event = touch;
       // Watchfaces never see touch; the kernel owns their gestures, as it owns their buttons.
       if (touch_nav_enabled() && !is_modal_focused && app_manager_is_watchface_running()) {
@@ -399,7 +426,7 @@ static PBL_NOINLINE void prv_minimal_event_handler(PebbleEvent *e) {
         // arm even when DnD keeps the light off, so touch still works.
         touch_session_arm(TouchSessionArmSource_WakeGesture);
 #endif
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
         const bool dnd_suppresses_backlight =
             do_not_disturb_is_active() && !alerts_preferences_dnd_get_touch_backlight();
         if (!dnd_suppresses_backlight)
@@ -418,7 +445,7 @@ static PBL_NOINLINE void prv_minimal_event_handler(PebbleEvent *e) {
     case PEBBLE_APP_LAUNCH_EVENT:
       if (!app_install_is_app_running(e->launch_app.id)) {
         const LaunchConfigCommon common =
-            NULL_SAFE_FIELD_ACCESS(e->launch_app.data, common, (LaunchConfigCommon){});
+            PBL_NULL_SAFE_FIELD_ACCESS(e->launch_app.data, common, (LaunchConfigCommon){});
         process_manager_launch_process(&(ProcessLaunchConfig){
           .id = e->launch_app.id,
           .common = common,
@@ -442,7 +469,7 @@ static PBL_NOINLINE void prv_minimal_event_handler(PebbleEvent *e) {
       if (!app_install_is_worker_running(e->launch_app.id)) {
         process_manager_launch_process(&(ProcessLaunchConfig){
           .id = e->launch_app.id,
-          .common = NULL_SAFE_FIELD_ACCESS(e->launch_app.data, common, (LaunchConfigCommon){}),
+          .common = PBL_NULL_SAFE_FIELD_ACCESS(e->launch_app.data, common, (LaunchConfigCommon){}),
           .worker = true,
         });
       }
@@ -487,7 +514,7 @@ static PBL_NOINLINE void prv_extended_event_handler(PebbleEvent *e) {
     case PEBBLE_PUT_BYTES_EVENT:
       // TODO: inform the other things interested in put_bytes (apps?)
       firmware_update_pb_event_handler(&e->put_bytes);
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_APP_FETCH_ENDPOINT
       app_fetch_put_bytes_event_handler(&e->put_bytes);
 #endif
       return;
@@ -497,13 +524,13 @@ static PBL_NOINLINE void prv_extended_event_handler(PebbleEvent *e) {
       return;
 
     case PEBBLE_ECOMPASS_SERVICE_EVENT:
-#ifdef CONFIG_MAG
+#ifdef CONFIG_SENSOR_MAG
       ecompass_service_handle();
 #endif
       return;
 
     case PEBBLE_SET_TIME_EVENT: {
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_SERVICES_NORMAL
       PebbleSetTimeEvent *set_time_info = &e->set_time_info;
 
       // The phone and watch time may be out of sync by a second or two (since
@@ -512,7 +539,7 @@ static PBL_NOINLINE void prv_extended_event_handler(PebbleEvent *e) {
       // the timezone has changed or a 'substantial' time has passed, or DST
       // state has changed.
       if (set_time_info->gmt_offset_delta != 0 || set_time_info->dst_changed ||
-          ABS(set_time_info->utc_time_delta) > 15) {
+          PBL_ABS(set_time_info->utc_time_delta) > 15) {
         alarm_handle_clock_change();
         wakeup_handle_significant_clock_change();
         pbl_cron_handle_clock_change(set_time_info->utc_time_delta, set_time_info->gmt_offset_delta,
@@ -535,11 +562,6 @@ static PBL_NOINLINE void prv_extended_event_handler(PebbleEvent *e) {
 #endif
       return;
     }
-    case PEBBLE_BLE_CONNECTION_EVENT:
-    case PEBBLE_BLE_GATT_CLIENT_EVENT:
-      kernel_le_client_handle_event(e);
-      return;
-
     case PEBBLE_COMM_SESSION_EVENT: {
       PebbleCommSessionEvent *comm_session_event = &e->bluetooth.comm_session_event;
       debounced_connection_service_handle_event(comm_session_event);
@@ -547,7 +569,7 @@ static PBL_NOINLINE void prv_extended_event_handler(PebbleEvent *e) {
 #ifdef CONFIG_SERVICE_MIC_STREAM
       mic_stream_service_handle_comm_session_event(comm_session_event);
 #endif
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_APP_MESSAGE
       if (comm_session_event->is_system) {
         // tell the phone which app is running
         const Uuid *running_uuid = &app_manager_get_current_app_md()->uuid;
@@ -591,30 +613,19 @@ static void PBL_NOINLINE prv_handle_event(PebbleEvent *e) {
   shell_event_loop_handle_event(e);
 }
 
-static void prv_battery_connection_handler(bool is_connected) {
-  PebbleEvent event = {
-    .type = PEBBLE_BATTERY_CONNECTION_EVENT,
-    .battery_connection = {
-      .is_connected = is_connected,
-    },
-  };
-  event_put(&event);
-}
-
 static PBL_NOINLINE void prv_launcher_main_loop_init(void) {
   process_manager_init();
   app_manager_init();
   worker_manager_init();
   vibes_init();
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
   // The chime path uses alerts prefs and the vibe pattern service, so only
   // arm it once vibes_init() has run; it must never fire before this point.
   clock_hourly_chime_arm();
 #endif
-  battery_set_connection_handler(prv_battery_connection_handler);
+  battery_charger_init();
   battery_monitor_init();
-  evented_timer_init();
-#ifdef CONFIG_MAG
+#ifdef CONFIG_SENSOR_MAG
   ecompass_service_init();
 #endif
   tick_timer_service_init();
@@ -639,19 +650,19 @@ static PBL_NOINLINE void prv_launcher_main_loop_init(void) {
   light_button_pressed();
   light_button_released();
 
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_LANGUAGE_PACK
   language_pack_set_resource(shell_prefs_get_language_resource_id());
 #endif
   app_manager_start_first_app();
 
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_APP_INSTALL
   // Launch the default worker. If any of the buttons are down, or we hit 2 strikes already,
   // skip this. This insures that we don't enter PRF for a bad worker.
   if (launcher_panic_get_current_error()) {
     PBL_LOG_WRN("Not launching worker because launcher panic");
   } else if (input_buttons_get_state() != 0) {
     PBL_LOG_WRN("Not launching worker because button held");
-  } else if (boot_bit_test(BOOT_BIT_FW_START_FAIL_STRIKE_TWO)) {
+  } else if (bootbit_fw_fail_count_get() >= 2U) {
     PBL_LOG_WRN("Not launching worker because of 2 strikes");
   } else {
     process_manager_launch_process(&(ProcessLaunchConfig){
@@ -661,10 +672,10 @@ static PBL_NOINLINE void prv_launcher_main_loop_init(void) {
   }
 #endif
 
-#ifdef CONFIG_PP_TRANSPORT_QEMU
-  pbl_pp_qemu_notify_ready();
+#ifdef CONFIG_QEMU_SERIAL
+  qemu_serial_notify_ready();
 #endif
-#ifdef CONFIG_CONSOLE
+#ifdef CONFIG_CONSOLE_INPUT
   pbl_console_enable_prompt();
 #endif
 }

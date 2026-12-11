@@ -8,7 +8,7 @@ config SERVICE_BATTERY
 
 choice BATTERY_SOC
     prompt "State-of-charge estimation"
-    default NRF_FUEL_GAUGE if PMIC_NPM1300
+    default BATTERY_SOC_NRF_FUEL_GAUGE if CHARGER_NPM1300
     default BATTERY_SOC_VOLTAGE
 
 config BATTERY_SOC_VOLTAGE
@@ -16,17 +16,17 @@ config BATTERY_SOC_VOLTAGE
     help
       Look the state of charge up in a voltage curve.
 
-config NRF_FUEL_GAUGE
+config BATTERY_SOC_NRF_FUEL_GAUGE
     bool "Nordic nRF Fuel Gauge"
-    depends on PMIC_NPM1300
+    depends on CHARGER_NPM1300
+    select NRF_FUEL_GAUGE
     help
       Use the Nordic nRF Fuel Gauge library for state-of-charge
-      estimation. Requires the nPM1300 PMIC; selects both the prebuilt
-      nonfree fuel-gauge lib and the matching battery service impl.
+      estimation. Requires the nPM1300 PMIC.
 
 config BATTERY_SOC_FUEL_GAUGE
     bool "Fuel gauge"
-    depends on PMIC_NPM1300
+    depends on CHARGER_NPM1300
     depends on BATTERY_SIMPLE
     select FUEL_GAUGE
     help
@@ -37,6 +37,16 @@ config BATTERY_SOC_FUEL_GAUGE
 endchoice
 
 if SERVICE_BATTERY
+
+config SERVICE_BATTERY_IDLE_CURRENT_UA
+    int "Idle current (uA)"
+    default 0
+    help
+      Average current of the idle device. The charger measures the current
+      while the CPU is awake to request it, so a light load reads several
+      mA high. When unplugged and the measured current is below what the
+      charger measures accurately, the fuel gauge assumes this current
+      instead. 0 disables it.
 
 config SERVICE_BATTERY_LOW_POWER_PERCENT
     int "Low power threshold (%)"
@@ -68,6 +78,14 @@ config BATTERY_WARNING_SECOND_PERCENT
     help
       Battery percentage for the second warning. A value of 0 uses the
       default time-based threshold of 12 hours remaining.
+
+config SERVICE_BATTERY_STATE_STORE
+    bool "Keep the fuel gauge state"
+    default y
+    depends on BATTERY_SOC_NRF_FUEL_GAUGE || BATTERY_SOC_FUEL_GAUGE
+    help
+      Save the fuel gauge state, and restore it at boot: in the settings,
+      or without them in the MFG_BATTERY_STATE partition.
 
 module = SERVICE_BATTERY
 module-str = Battery

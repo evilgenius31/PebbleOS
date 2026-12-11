@@ -8,7 +8,6 @@
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/sem.h>
 #include <pbl/profiler/profiler.h>
-#include <pbl/services/compositor/compositor_transitions.h>
 
 #include <applib/touch_service.h>
 #include <applib/touch_service_private.h>
@@ -24,6 +23,7 @@
 #include <applib/ui/window_stack_private.h>
 #include <kernel/event_loop.h>
 #include <kernel/events.h>
+#include <pebble/services/compositor/compositor_transitions.h>
 #include <process_state/app_state/app_state.h>
 #include <shell/normal/app_idle_timeout.h>
 #include <shell/normal/watchface.h>
@@ -33,11 +33,11 @@
 #endif
 
 #ifdef CONFIG_SERVICE_MIC_STREAM
-#include <pbl/services/mic_stream.h>
+#include <pebble/services/mic_stream.h>
 #endif
 
 #ifdef CONFIG_SERVICE_MIC_CAPTURE
-#include <pbl/services/mic_capture.h>
+#include <pebble/services/mic_capture.h>
 #endif
 
 PBL_PROFILER_NODE_DEFINE(render_modal);
@@ -294,7 +294,8 @@ Window *modal_manager_get_top_window(void) {
 static void prv_pop_stacks_in_range(ModalPriority low, ModalPriority high) {
   // Discreet modals are transparent and unfocusable, they are not meant to be popped when
   // requesting opaque focusable modals to pop.
-  for (ModalPriority priority = MAX(low, ModalPriorityDiscreet + 1); priority <= high; priority++) {
+  for (ModalPriority priority = PBL_MAX(low, ModalPriorityDiscreet + 1); priority <= high;
+       priority++) {
     ModalContext *m_context = &s_modal_window_stacks[priority];
     window_stack_pop_all(&m_context->window_stack, true /* animated */);
   }
@@ -331,19 +332,19 @@ static void prv_handle_modal_to_app_transition_visible(void) {
 }
 
 static void prv_handle_app_to_modal_transition_hidden_and_unfocused(void) {
-#if !defined(CONFIG_RECOVERY_FW) && !defined(CONFIG_SHELL_SDK)
+#ifdef CONFIG_SHELL_NORMAL
   app_idle_timeout_pause();
 #endif
 }
 
 static void prv_handle_modal_to_app_transition_hidden_and_unfocused(void) {
-#if !defined(CONFIG_RECOVERY_FW) && !defined(CONFIG_SHELL_SDK)
+#ifdef CONFIG_SHELL_NORMAL
   app_idle_timeout_resume();
 #endif
 }
 
 static void prv_handle_app_to_modal_transition_focus(void) {
-#if !defined(CONFIG_RECOVERY_FW) && !defined(CONFIG_SHELL_SDK)
+#ifdef CONFIG_SHELL_NORMAL
   watchface_reset_click_manager();
 #endif
 

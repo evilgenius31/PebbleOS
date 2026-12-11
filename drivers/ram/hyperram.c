@@ -53,7 +53,7 @@ static const struct {
 };
 
 static const struct pbl_ram_hyperram *prv_ram(const struct pbl_ram *ram) {
-  return container_of(ram, const struct pbl_ram_hyperram, ram);
+  return PBL_CONTAINER_OF(ram, const struct pbl_ram_hyperram, ram);
 }
 
 static int prv_update(const struct pbl_hyperbus *bus, uint32_t reg, uint16_t clear, uint16_t set) {
@@ -77,7 +77,7 @@ static int prv_latency(const struct pbl_hyperbus *bus, uint8_t *clocks) {
     return ret;
   }
 
-  for (size_t i = 0U; i < ARRAY_LENGTH(s_latencies); i++) {
+  for (size_t i = 0U; i < PBL_ARRAY_SIZE(s_latencies); i++) {
     if (rate_hz <= s_latencies[i].max_hz) {
       *clocks = s_latencies[i].clocks;
       return 0;
@@ -176,11 +176,9 @@ static int prv_init(const struct pbl_ram *ram) {
   uint16_t id0;
   int ret;
 
-  if (hram->vcc != nullptr) {
-    ret = pbl_regulator_enable(hram->vcc);
-    if (ret != 0) {
-      return ret;
-    }
+  ret = pbl_regulator_enable(hram->vcc);
+  if (ret != 0) {
+    return ret;
   }
   // It may just have been powered
   pbl_busy_wait_us(POWER_UP_US);
@@ -208,9 +206,7 @@ static int prv_init(const struct pbl_ram *ram) {
   return 0;
 
 err_vcc:
-  if (hram->vcc != nullptr) {
-    (void)pbl_regulator_disable(hram->vcc);
-  }
+  (void)pbl_regulator_disable(hram->vcc);
 
   return ret;
 }

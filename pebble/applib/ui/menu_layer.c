@@ -47,6 +47,9 @@ static void prv_menu_touch_track_center_row(MenuLayer *menu_layer);
 static void prv_menu_update_overscroll_stretch(MenuLayer *menu_layer);
 static void prv_menu_touch_pin_center_highlight(MenuLayer *menu_layer);
 static void prv_menu_touch_update_center_pin(MenuLayer *menu_layer);
+static void prv_menu_touch_press_end(MenuLayer *menu_layer, bool activate);
+static void prv_menu_touch_follow_finish(MenuLayer *menu_layer);
+static void prv_menu_touch_follow_coast(MenuLayer *menu_layer, int32_t y, int32_t velocity);
 #endif
 
 //! @return True if there was an animation to cancel, false otherwise
@@ -120,8 +123,8 @@ static void prv_refresh_theme_colors(MenuLayer *menu_layer) {
 #if PBL_ROUND
 //! Curved scrollbar (Wear OS style): the track is an arc hugging the bezel, spanning
 //! ±30° around the 3 o'clock position.
-#define MENU_LAYER_SCROLLBAR_TRACK_SWEEP     DEG_TO_TRIGANGLE(60)
-#define MENU_LAYER_SCROLLBAR_MIN_THUMB_SWEEP DEG_TO_TRIGANGLE(10)
+#define MENU_LAYER_SCROLLBAR_TRACK_SWEEP     PBL_DEG_TO_TRIGANGLE(60)
+#define MENU_LAYER_SCROLLBAR_MIN_THUMB_SWEEP PBL_DEG_TO_TRIGANGLE(10)
 
 //! Thumb start/end angles for the curved scrollbar; false if the content doesn't scroll.
 PBL_T_STATIC bool prv_scrollbar_thumb_angles(MenuLayer *menu_layer, int16_t content_top_y,
@@ -133,11 +136,11 @@ PBL_T_STATIC bool prv_scrollbar_thumb_angles(MenuLayer *menu_layer, int16_t cont
     return false;
   }
   const int32_t track_sweep = MENU_LAYER_SCROLLBAR_TRACK_SWEEP;
-  const int32_t thumb_sweep = CLIP((track_sweep * frame_size.h) / content_h,
-                                   MENU_LAYER_SCROLLBAR_MIN_THUMB_SWEEP, track_sweep);
+  const int32_t thumb_sweep = PBL_CLAMP((track_sweep * frame_size.h) / content_h,
+                                        MENU_LAYER_SCROLLBAR_MIN_THUMB_SWEEP, track_sweep);
   // Center-focused menus over-scroll past the ends (offset clipping disabled); clamp to the track.
-  const int32_t progress_y = CLIP(content_top_y, 0, scrollable_h);
-  const int32_t track_start = DEG_TO_TRIGANGLE(90) - (track_sweep / 2);
+  const int32_t progress_y = PBL_CLAMP(content_top_y, 0, scrollable_h);
+  const int32_t track_start = PBL_DEG_TO_TRIGANGLE(90) - (track_sweep / 2);
   *angle_start = track_start + (((track_sweep - thumb_sweep) * progress_y) / scrollable_h);
   *angle_end = *angle_start + thumb_sweep;
   return true;
@@ -151,7 +154,7 @@ static void prv_scrollbar_fill_capped_arc(GContext *ctx, GPoint center, uint16_t
                                 angle_end);
   const int32_t radius_mid = radius_outer - (thickness / 2);
   const int32_t angles[2] = {angle_start, angle_end};
-  for (size_t i = 0; i < ARRAY_LENGTH(angles); i++) {
+  for (size_t i = 0; i < PBL_ARRAY_SIZE(angles); i++) {
     const GPoint cap =
         GPoint(center.x + (int16_t)((radius_mid * sin_lookup(angles[i])) / TRIG_MAX_RATIO),
                center.y - (int16_t)((radius_mid * cos_lookup(angles[i])) / TRIG_MAX_RATIO));
@@ -181,10 +184,10 @@ static void prv_scrollbar_draw(MenuLayer *menu_layer, GContext *ctx, int16_t con
   const GPoint center = GPoint((PBL_DISPLAY_WIDTH / 2) - global_frame.origin.x,
                                content_top_y + ((PBL_DISPLAY_HEIGHT / 2) - global_frame.origin.y));
   const uint16_t radius_outer =
-      (MIN(PBL_DISPLAY_WIDTH, PBL_DISPLAY_HEIGHT) / 2) - MENU_LAYER_SCROLLBAR_MARGIN;
+      (PBL_MIN(PBL_DISPLAY_WIDTH, PBL_DISPLAY_HEIGHT) / 2) - MENU_LAYER_SCROLLBAR_MARGIN;
   // The full track first, subdued, so the thumb reads as a position within it; the track also
   // provides the contrast backing for the thumb, so no halo is needed.
-  const int32_t track_start = DEG_TO_TRIGANGLE(90) - (MENU_LAYER_SCROLLBAR_TRACK_SWEEP / 2);
+  const int32_t track_start = PBL_DEG_TO_TRIGANGLE(90) - (MENU_LAYER_SCROLLBAR_TRACK_SWEEP / 2);
   graphics_context_set_fill_color(ctx, prv_scrollbar_track_color(menu_layer));
   prv_scrollbar_fill_capped_arc(ctx, center, radius_outer, MENU_LAYER_SCROLLBAR_WIDTH, track_start,
                                 track_start + MENU_LAYER_SCROLLBAR_TRACK_SWEEP);
@@ -202,10 +205,10 @@ PBL_T_STATIC GRect prv_scrollbar_thumb_rect(MenuLayer *menu_layer, int16_t conte
   if (scrollable_h <= 0 || track_h <= MENU_LAYER_SCROLLBAR_MIN_THUMB_HEIGHT) {
     return GRectZero;
   }
-  const int16_t thumb_h = CLIP((int16_t)(((int32_t)track_h * frame_size.h) / content_h),
-                               MENU_LAYER_SCROLLBAR_MIN_THUMB_HEIGHT, track_h);
+  const int16_t thumb_h = PBL_CLAMP((int16_t)(((int32_t)track_h * frame_size.h) / content_h),
+                                    MENU_LAYER_SCROLLBAR_MIN_THUMB_HEIGHT, track_h);
   // Center-focused menus over-scroll past the ends (offset clipping disabled); clamp to the track.
-  const int16_t progress_y = CLIP(content_top_y, 0, scrollable_h);
+  const int16_t progress_y = PBL_CLAMP(content_top_y, 0, scrollable_h);
   const int16_t thumb_y =
       MENU_LAYER_SCROLLBAR_MARGIN + (((int32_t)(track_h - thumb_h) * progress_y) / scrollable_h);
   return GRect(frame_size.w - MENU_LAYER_SCROLLBAR_MARGIN - MENU_LAYER_SCROLLBAR_WIDTH,
@@ -247,8 +250,18 @@ static void prv_menu_scroll_offset_changed_handler(ScrollLayer *scroll_layer, vo
 #endif
 }
 
+//! Ends what a touch left going: a tap still to open its row is dropped, and a selection still
+//! coasting rests on its row.
+static void prv_menu_touch_settle(MenuLayer *menu_layer) {
+#ifdef CONFIG_TOUCH
+  prv_menu_touch_press_end(menu_layer, false /* activate */);
+  prv_menu_touch_follow_finish(menu_layer);
+#endif
+}
+
 static void prv_menu_select_click_handler(ClickRecognizerRef recognizer, void *context) {
   MenuLayer *menu_layer = context;
+  prv_menu_touch_settle(menu_layer);
   // If the selection animation is running, complete it. Note that 2.x apps don't have a selection
   // animation.
   if (menu_layer->animation.animation) {
@@ -276,6 +289,7 @@ static void prv_menu_select_click_handler(ClickRecognizerRef recognizer, void *c
 
 static void prv_menu_select_long_click_handler(ClickRecognizerRef recognizer, void *context) {
   MenuLayer *menu_layer = context;
+  prv_menu_touch_settle(menu_layer);
   if (menu_layer->callbacks.select_long_click) {
     menu_layer->callbacks.select_long_click(menu_layer, &menu_layer->selection.index,
                                             menu_layer->callback_context);
@@ -303,7 +317,7 @@ static void prv_vibe_pulse(void) {
   uint32_t const segments[] = {50};
   VibePattern pat = {
     .durations = segments,
-    .num_segments = ARRAY_LENGTH(segments),
+    .num_segments = PBL_ARRAY_SIZE(segments),
   };
   vibes_enqueue_custom_pattern(pat);
 }
@@ -406,6 +420,7 @@ static void prv_menu_reconcile_selection_before_step(MenuLayer *menu_layer) {
 void menu_up_click_handler(ClickRecognizerRef recognizer, void *context) {
   MenuLayer *menu_layer = context;
   const bool up = true;
+  prv_menu_touch_settle(menu_layer);
   if (menu_layer->scroll_wrap_around &&
       prv_menu_scroll_handle_wrap_around(menu_layer, recognizer, up)) {
     return;
@@ -428,6 +443,7 @@ void menu_up_click_handler(ClickRecognizerRef recognizer, void *context) {
 void menu_down_click_handler(ClickRecognizerRef recognizer, void *context) {
   MenuLayer *menu_layer = context;
   const bool up = false;
+  prv_menu_touch_settle(menu_layer);
   if (menu_layer->scroll_wrap_around &&
       prv_menu_scroll_handle_wrap_around(menu_layer, recognizer, up)) {
     return;
@@ -1039,6 +1055,7 @@ void menu_layer_deinit(MenuLayer *menu_layer) {
 #endif
   prv_cancel_selection_animation(menu_layer);
   prv_scrollbar_cancel_hide_timer(menu_layer);
+  prv_menu_touch_settle(menu_layer);
   menu_text_scroll_layer_deinit(&menu_layer->scroll_layer.content_sublayer);
   layer_deinit(&menu_layer->inverter.layer);
   scroll_layer_deinit(&menu_layer->scroll_layer);
@@ -1157,7 +1174,7 @@ void menu_layer_set_click_config_onto_window(MenuLayer *menu_layer, struct Windo
 
 //! @returns 0 if A and B are equal, 1 if A has a higher section & row combination than B or else -1
 int16_t menu_index_compare(const MenuIndex *a, const MenuIndex *b) {
-  const int16_t max_rows = MAX(a->row, b->row) + 1;
+  const int16_t max_rows = PBL_MAX(a->row, b->row) + 1;
   const int32_t a_abs = ((a->section * max_rows) + a->row);
   const int32_t b_abs = ((b->section * max_rows) + b->row);
   if (a_abs > b_abs) {
@@ -1852,7 +1869,7 @@ static void prv_menu_touch_offset_bounds(MenuLayer *menu_layer, int16_t *min_y, 
   // half a frame otherwise (mid-list, where the bounds are not in play).
   const int16_t frame_h = menu_layer->scroll_layer.layer.frame.size.h;
   const int16_t content_h = scroll_layer_get_content_size(&menu_layer->scroll_layer).h;
-  *min_y = MIN((int16_t)(frame_h - content_h), (int16_t)0);
+  *min_y = PBL_MIN((int16_t)(frame_h - content_h), (int16_t)0);
   *max_y = 0;
   if (menu_layer->center_focused) {
     const int16_t sel_rest_y = (int16_t)((frame_h - menu_layer->selection.h) / 2);
@@ -1868,7 +1885,7 @@ static void prv_menu_touch_offset_bounds(MenuLayer *menu_layer, int16_t *min_y, 
 static int16_t prv_menu_touch_clamp_offset_y(MenuLayer *menu_layer, int16_t y) {
   int16_t min_y, max_y;
   prv_menu_touch_offset_bounds(menu_layer, &min_y, &max_y);
-  return CLIP(y, min_y, max_y);
+  return PBL_CLAMP(y, min_y, max_y);
 }
 
 //! Derive the overscroll highlight stretch from the current (possibly rubber-banded) offset:
@@ -1887,7 +1904,7 @@ static void prv_menu_update_overscroll_stretch(MenuLayer *menu_layer) {
       !process_manager_compiled_with_legacy2_sdk()) {
     const int16_t frame_h = menu_layer->scroll_layer.layer.frame.size.h;
     const int16_t content_h = scroll_layer_get_content_size(&menu_layer->scroll_layer).h;
-    const int16_t min_y = MIN((int16_t)(frame_h - content_h), (int16_t)0);
+    const int16_t min_y = PBL_MIN((int16_t)(frame_h - content_h), (int16_t)0);
     const int16_t offset_y = scroll_layer_get_content_offset(&menu_layer->scroll_layer).y;
     if (content_h > frame_h && offset_y > 0 && menu_layer->selection.y == 0) {
       // Pulled past the top with the first cell selected: extend up to the viewport top.
@@ -1989,6 +2006,47 @@ static void prv_menu_activate_index(MenuLayer *menu_layer, MenuIndex *index) {
 
 static void prv_menu_activate_selected(MenuLayer *menu_layer) {
   prv_menu_activate_index(menu_layer, &menu_layer->selection.index);
+}
+
+//! How long a tapped row is shown selected before it is opened: long enough for it to be drawn.
+#define MENU_LAYER_TOUCH_PRESS_MS 90
+
+//! Ends the click of a tap, opening its row now if it is still to be.
+static void prv_menu_touch_press_end(MenuLayer *menu_layer, bool activate) {
+  const bool pending = menu_layer->touch_press_pending;
+
+  if (menu_layer->touch_press_timer) {
+    app_timer_cancel(menu_layer->touch_press_timer);
+    menu_layer->touch_press_timer = nullptr;
+  }
+  menu_layer->touch_press_pending = false;
+  if (pending && activate) {
+    prv_menu_activate_selected(menu_layer);
+  }
+}
+
+static void prv_menu_touch_press_timer_cb(void *data) {
+  MenuLayer *menu_layer = data;
+  menu_layer->touch_press_timer = nullptr;
+  prv_menu_touch_press_end(menu_layer, true /* activate */);
+}
+
+//! A tap opens the selected row. Where the tap may just have moved the selection, the row is
+//! opened once it has been drawn selected: what it opens then comes in from a row the user saw
+//! respond.
+static void prv_menu_touch_activate_selected(MenuLayer *menu_layer) {
+  if (menu_layer->center_focused || menu_layer->tap_select_only) {
+    prv_menu_activate_selected(menu_layer);
+    return;
+  }
+  // The row of a tap that came before this one could be drawn is opened first
+  prv_menu_touch_press_end(menu_layer, true /* activate */);
+  menu_layer->touch_press_pending = true;
+  menu_layer->touch_press_timer =
+      app_timer_register(MENU_LAYER_TOUCH_PRESS_MS, prv_menu_touch_press_timer_cb, menu_layer);
+  if (!menu_layer->touch_press_timer) {
+    prv_menu_touch_press_end(menu_layer, true /* activate */);
+  }
 }
 
 // Reassemble/store the split-half tap timestamp (see the field comment in menu_layer.h).
@@ -2135,12 +2193,22 @@ static void prv_menu_touch_pin_center_highlight(MenuLayer *menu_layer) {
 }
 
 void menu_layer_touch_handle_touchdown(MenuLayer *menu_layer) {
+  // A new gesture opens right away the row the last tap is still to open
+  prv_menu_touch_press_end(menu_layer, true /* activate */);
   // Finger down while the content is coasting: catch it. The tap this gesture may become is then a
   // stop, not a select. The flag is ASSIGNED (never OR-ed) so it always reflects this gesture: a
   // caught-then-abandoned gesture's leftover is overwritten by the next Touchdown.
   const bool coasting = menu_layer->touch_fling_active;
   menu_layer->touch_tap_swallow = coasting;
   if (!coasting) {
+    // Also what a gesture that was dropped half way left behind
+    prv_menu_touch_follow_finish(menu_layer);
+    return;
+  }
+  if (menu_layer->touch_follow_animation) {
+    // Caught: the selection glides onto the nearest row, unless a pan takes over
+    prv_menu_touch_follow_coast(menu_layer, grect_center_point(&menu_layer->inverter.layer.frame).y,
+                                0);
     return;
   }
   Animation *anim = property_animation_get_animation(menu_layer->scroll_layer.animation);
@@ -2158,8 +2226,196 @@ void menu_layer_touch_handle_touchdown(MenuLayer *menu_layer) {
   }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Plain menus: the selection follows the finger
+//
+// A pan moves the selection through the content as held button steps do, only continuously: near
+// the ends of the list the highlight slides over the rows, in between it stays at the centre of
+// the view and the rows slide through it. Off the finger it goes on at the finger's speed, then
+// rests on a row, which leaves the menu exactly as a button step does.
+
+//! The centres of the first and last rows: the selection moves between them.
+static void prv_menu_touch_follow_range(MenuLayer *menu_layer, int16_t *first_y, int16_t *last_y) {
+  const int16_t content_h = scroll_layer_get_content_size(&menu_layer->scroll_layer).h;
+  MenuCellSpan cell;
+  *first_y = 0;
+  *last_y = (int16_t)PBL_MAX(content_h - 1, 0);
+  // Headers and the bottom padding hold no row
+  for (int16_t y = 0; y < content_h; y += 4) {
+    if (menu_layer_touch_find_cell_at_content_y(menu_layer, y, &cell)) {
+      *first_y = (int16_t)(cell.y + cell.h / 2);
+      break;
+    }
+  }
+  for (int16_t y = (int16_t)(content_h - 1); y >= 0; y -= 4) {
+    if (menu_layer_touch_find_cell_at_content_y(menu_layer, y, &cell)) {
+      *last_y = (int16_t)(cell.y + cell.h / 2);
+      break;
+    }
+  }
+}
+
+//! Puts the selection at \a y in the content: the content offset, the selected row and the
+//! highlight.
+static void prv_menu_touch_follow_apply(MenuLayer *menu_layer, int32_t y) {
+  int16_t first_y, last_y, min_y, max_y;
+  prv_menu_touch_follow_range(menu_layer, &first_y, &last_y);
+  prv_menu_touch_offset_bounds(menu_layer, &min_y, &max_y);
+  const int16_t frame_h = menu_layer->scroll_layer.layer.frame.size.h;
+  const int16_t row_y = (int16_t)PBL_CLAMP(y, first_y, last_y);
+
+  // The content shows the selection at the centre of the view as far as it can scroll, as after
+  // a button step. Past the first and last rows the list is pulled instead, and rubber-bands.
+  int32_t raw_y = PBL_CLAMP(frame_h / 2 - row_y, min_y, max_y);
+  if (y < first_y) {
+    raw_y = max_y + (first_y - y);
+  } else if (y > last_y) {
+    raw_y = min_y - (y - last_y);
+  }
+  const bool scrollable = scroll_layer_get_content_size(&menu_layer->scroll_layer).h > frame_h;
+  const int16_t new_y = scrollable
+                            ? scroll_layer_touch_overscroll_damp(raw_y, min_y, max_y, frame_h)
+                            : (int16_t)PBL_CLAMP(raw_y, min_y, max_y);
+  prv_scrollbar_kick(menu_layer);
+  scroll_layer_touch_set_content_offset_overscrolled(&menu_layer->scroll_layer, new_y);
+
+  MenuIndex candidate;
+  if (menu_layer_touch_find_row_at_content_y(menu_layer, row_y, &candidate) &&
+      menu_index_compare(&candidate, &menu_layer->selection.index) != 0) {
+    prv_menu_touch_reselect_row(menu_layer, prv_menu_run_will_change(menu_layer, candidate));
+  }
+
+  menu_layer->touch_follow_active = true;
+  if (menu_layer->overscroll_stretched) {
+    return; // the pull owns the highlight
+  }
+  // The highlight is around y, whatever rows it covers
+  const int16_t h = menu_layer->selection.h;
+  const GRect pinned = (GRect){
+    .origin = {0, (int16_t)(row_y - h / 2)},
+    .size = {menu_layer->scroll_layer.layer.frame.size.w, h},
+  };
+  prv_cancel_selection_animation(menu_layer);
+  if (!grect_equal(&menu_layer->inverter.layer.frame, &pinned)) {
+    menu_layer->inverter.layer.frame = pinned;
+    menu_layer->inverter.layer.bounds.size = pinned.size;
+    layer_mark_dirty(&menu_layer->scroll_layer.layer);
+  }
+}
+
+//! Leaves the selection as a button step does: highlight on its row, row at the centre.
+static void prv_menu_touch_follow_rest(MenuLayer *menu_layer) {
+  menu_layer->touch_follow_active = false;
+  prv_menu_layer_update_selection_highlight(menu_layer, false, false, false);
+  prv_menu_layer_update_selection_scroll_position(menu_layer, MenuRowAlignCenter, false);
+}
+
+static void prv_menu_touch_follow_stop(MenuLayer *menu_layer) {
+  if (menu_layer->touch_follow_animation) {
+    animation_unschedule(menu_layer->touch_follow_animation);
+    menu_layer->touch_follow_animation = nullptr;
+  }
+  menu_layer->touch_fling_active = false;
+}
+
+static void prv_menu_touch_follow_finish(MenuLayer *menu_layer) {
+  if (!menu_layer->touch_follow_animation && !menu_layer->touch_follow_active) {
+    return;
+  }
+  prv_menu_touch_follow_stop(menu_layer);
+  prv_menu_touch_follow_rest(menu_layer);
+}
+
+static void prv_menu_touch_follow_coast_update(Animation *animation,
+                                               const AnimationProgress progress) {
+  MenuLayer *menu_layer = animation_get_context(animation);
+  prv_menu_touch_follow_apply(menu_layer, interpolate_int16(progress, menu_layer->touch_follow_y,
+                                                            menu_layer->touch_follow_to));
+}
+
+static void prv_menu_touch_follow_coast_stopped(Animation *animation, bool finished,
+                                                void *context) {
+  MenuLayer *menu_layer = context;
+  if (menu_layer->touch_follow_animation == animation) {
+    menu_layer->touch_follow_animation = nullptr;
+    menu_layer->touch_fling_active = false;
+  }
+  if (finished) {
+    prv_menu_touch_follow_rest(menu_layer);
+  }
+}
+
+static const AnimationImplementation s_touch_follow_coast_impl = {
+  .update = prv_menu_touch_follow_coast_update,
+};
+
+//! How long the selection takes to glide onto the nearest row when it is let go at rest.
+#define MENU_LAYER_TOUCH_FOLLOW_SETTLE_MS 140
+
+//! Lets the selection go on from \a y in the content at \a velocity, the finger's, until it rests
+//! on a row.
+static void prv_menu_touch_follow_coast(MenuLayer *menu_layer, int32_t y, int32_t velocity) {
+  prv_menu_touch_follow_stop(menu_layer);
+  int16_t first_y, last_y;
+  prv_menu_touch_follow_range(menu_layer, &first_y, &last_y);
+  const int32_t v =
+      PBL_CLAMP(velocity, -TOUCH_FLING_MAX_VELOCITY_PX_S, TOUCH_FLING_MAX_VELOCITY_PX_S);
+  const bool flick = PBL_ABS(v) >= TOUCH_FLING_MIN_VELOCITY_PX_S;
+  const int32_t from = PBL_CLAMP(y, first_y, last_y);
+  int32_t to = from;
+  if (flick) {
+    to = PBL_CLAMP(from - (v * TOUCH_FLING_TAU_MS) / 1000, first_y, last_y);
+  }
+  // It ends on the centre of a row, where the selection rests
+  MenuCellSpan cell;
+  if (menu_layer_touch_find_cell_at_content_y(menu_layer, (int16_t)to, &cell)) {
+    to = cell.y + cell.h / 2;
+  }
+  // As a coast of the content: launched at the finger's speed, with a long soft tail
+  int32_t duration_ms = MENU_LAYER_TOUCH_FOLLOW_SETTLE_MS;
+  if (flick) {
+    duration_ms =
+        PBL_CLAMP((3000 * PBL_ABS(to - from)) / PBL_ABS(v),
+                  (int32_t)MENU_LAYER_TOUCH_FOLLOW_SETTLE_MS, (int32_t)TOUCH_FLING_MAX_DURATION_MS);
+  }
+  Animation *animation = animation_create();
+  if (!animation) {
+    prv_menu_touch_follow_apply(menu_layer, to);
+    prv_menu_touch_follow_rest(menu_layer);
+    return;
+  }
+  menu_layer->touch_follow_y = (int16_t)from;
+  menu_layer->touch_follow_to = (int16_t)to;
+  menu_layer->touch_follow_animation = animation;
+  // A touch on a selection that still travels stops it; the tap it may become opens nothing
+  menu_layer->touch_fling_active = flick;
+  animation_set_implementation(animation, &s_touch_follow_coast_impl);
+  animation_set_handlers(
+      animation, (AnimationHandlers){.stopped = prv_menu_touch_follow_coast_stopped}, menu_layer);
+  animation_set_duration(animation, (uint32_t)duration_ms);
+  animation_set_curve(animation, AnimationCurveEaseOut);
+  animation_schedule(animation);
+}
+
+//! A pan starts from where the highlight is: wherever a coast had it, or on the selection.
+static void prv_menu_touch_follow_start(MenuLayer *menu_layer) {
+  if (menu_layer->touch_follow_animation) {
+    const int16_t y = grect_center_point(&menu_layer->inverter.layer.frame).y;
+    prv_menu_touch_follow_stop(menu_layer);
+    menu_layer->touch_follow_y = y;
+    return;
+  }
+  prv_menu_touch_follow_rest(menu_layer);
+  menu_layer->touch_follow_y = (int16_t)(menu_layer->selection.y + menu_layer->selection.h / 2);
+}
+
 void menu_layer_touch_handle_pan_update(MenuLayer *menu_layer, GPoint base,
                                         GPoint delta_since_start) {
+  if (!menu_layer->center_focused) {
+    prv_menu_touch_follow_apply(menu_layer,
+                                (int32_t)menu_layer->touch_follow_y - delta_since_start.y);
+    return;
+  }
   int16_t min_y, max_y;
   prv_menu_touch_offset_bounds(menu_layer, &min_y, &max_y);
   const int32_t raw_y = (int32_t)base.y + delta_since_start.y;
@@ -2169,14 +2425,13 @@ void menu_layer_touch_handle_pan_update(MenuLayer *menu_layer, GPoint base,
   const bool scrollable = scroll_layer_get_content_size(&menu_layer->scroll_layer).h > frame_h;
   const int16_t new_y = scrollable
                             ? scroll_layer_touch_overscroll_damp(raw_y, min_y, max_y, frame_h)
-                            : (int16_t)CLIP(raw_y, min_y, max_y);
+                            : (int16_t)PBL_CLAMP(raw_y, min_y, max_y);
   prv_scrollbar_kick(menu_layer);
   scroll_layer_touch_set_content_offset_overscrolled(&menu_layer->scroll_layer, new_y);
   if (menu_layer->center_focused) {
     prv_menu_touch_track_center_row(menu_layer);
     prv_menu_touch_pin_center_highlight(menu_layer);
   }
-  // Plain menus: selection intentionally NOT touched — a pan scrolls, a tap selects.
 }
 
 static void prv_menu_touch_spring_back_stopped(Animation *animation, bool finished, void *context) {
@@ -2203,8 +2458,8 @@ static void prv_menu_touch_fling_stopped(Animation *animation, bool finished, vo
 // Coast toward the velocity projection, clamped by the menu's own (possibly widened) clamp.
 static void prv_menu_touch_fling(MenuLayer *menu_layer, int16_t released_y, int32_t velocity_y) {
   const int32_t projected_y = released_y + (velocity_y * TOUCH_FLING_TAU_MS) / 1000;
-  const int16_t target_y =
-      prv_menu_touch_clamp_offset_y(menu_layer, (int16_t)CLIP(projected_y, INT16_MIN, INT16_MAX));
+  const int16_t target_y = prv_menu_touch_clamp_offset_y(
+      menu_layer, (int16_t)PBL_CLAMP(projected_y, INT16_MIN, INT16_MAX));
   if (scroll_layer_touch_fling_start(&menu_layer->scroll_layer, target_y, (int16_t)velocity_y,
                                      prv_menu_touch_fling_stopped, menu_layer)) {
     menu_layer->touch_fling_active = true;
@@ -2213,57 +2468,51 @@ static void prv_menu_touch_fling(MenuLayer *menu_layer, int16_t released_y, int3
 
 void menu_layer_touch_handle_snap(MenuLayer *menu_layer, GPoint base, GPoint final_delta,
                                   GPoint velocity) {
-  const int16_t new_y = prv_menu_touch_clamp_offset_y(menu_layer, base.y + final_delta.y);
   prv_scrollbar_kick(menu_layer);
-  const int16_t current_y = scroll_layer_get_content_offset(&menu_layer->scroll_layer).y;
-  if (!menu_layer->center_focused &&
-      current_y != prv_menu_touch_clamp_offset_y(menu_layer, current_y)) {
-    // Rubber-banded past an edge: glide back to it regardless of velocity (a coast from out of
-    // bounds would be clipped to the edge on its first frame by the standard animation setter).
-    // Center-focused menus don't take this path: their settle-to-center below glides them back.
-    scroll_layer_touch_overscroll_spring_back(&menu_layer->scroll_layer, new_y,
-                                              prv_menu_touch_spring_back_stopped, menu_layer);
+  if (!menu_layer->center_focused) {
+    const int16_t pulled_y = scroll_layer_get_content_offset(&menu_layer->scroll_layer).y;
+    const int16_t edge_y = prv_menu_touch_clamp_offset_y(menu_layer, pulled_y);
+    if (pulled_y != edge_y) {
+      // Rubber-banded past an end: the list glides back to it, its end row selected
+      prv_menu_touch_follow_stop(menu_layer);
+      scroll_layer_touch_overscroll_spring_back(&menu_layer->scroll_layer, edge_y,
+                                                prv_menu_touch_spring_back_stopped, menu_layer);
+      return;
+    }
+    prv_menu_touch_follow_coast(menu_layer, (int32_t)menu_layer->touch_follow_y - final_delta.y,
+                                velocity.y);
     return;
   }
+  const int16_t new_y = prv_menu_touch_clamp_offset_y(menu_layer, base.y + final_delta.y);
   const int32_t v =
-      CLIP((int32_t)velocity.y, -TOUCH_FLING_MAX_VELOCITY_PX_S, TOUCH_FLING_MAX_VELOCITY_PX_S);
-  if (ABS(v) >= TOUCH_FLING_MIN_VELOCITY_PX_S) {
+      PBL_CLAMP((int32_t)velocity.y, -TOUCH_FLING_MAX_VELOCITY_PX_S, TOUCH_FLING_MAX_VELOCITY_PX_S);
+  if (PBL_ABS(v) >= TOUCH_FLING_MIN_VELOCITY_PX_S) {
     // Fast liftoff: coast toward the projection from the released offset. The coast starts from
     // the current (last throttled) offset, so the unthrottled residual is absorbed into the
-    // animation instead of jumping instantly at liftoff. Plain menus coast the content only (the
-    // selection is intentionally left where it was — a pan scrolls, a tap selects); on a carousel
-    // rows step through the centre live via the offset-changed handler, and the coast's stopped
-    // handler settles the final row to the exact centre.
+    // animation instead of jumping instantly at liftoff. Rows step through the centre live via
+    // the offset-changed handler, and the coast's stopped handler settles the final row to the
+    // exact centre.
     prv_menu_touch_fling(menu_layer, new_y, v);
     if (menu_layer->touch_fling_active) {
       return;
     }
   }
-  // Slow liftoff (or a coast too short to schedule): settle the final (unthrottled) offset.
+  // Slow liftoff (or a coast too short to schedule): settle the final (unthrottled) offset. The
+  // final delta may have crossed one more boundary than the last throttled pan update saw, so
+  // re-track, then glide the focused row into the exact centre.
   scroll_layer_set_content_offset(&menu_layer->scroll_layer, GPoint(0, new_y), false);
-  if (!menu_layer->center_focused) {
-    return;
-  }
-  // Carousel: the final delta may have crossed one more boundary than the last throttled pan
-  // update saw, so re-track, then glide the focused row into the exact centre.
   prv_menu_touch_track_center_row(menu_layer);
   prv_menu_touch_settle_to_center(menu_layer, true /* animated */);
 }
 
 void menu_layer_touch_handle_cancel(MenuLayer *menu_layer) {
+  // A cancel means something else took over (gesture steal, window change): leave the menu in a
+  // stable state immediately, without an animation that could outlive the handover.
   if (!menu_layer->center_focused) {
-    // The selection never moved during the pan and the content is already settled; only a
-    // rubber-banded offset needs restoring -- instantly, since a cancel is a handover that must
-    // not leave an animation running.
-    const int16_t y = scroll_layer_get_content_offset(&menu_layer->scroll_layer).y;
-    const int16_t clamped_y = prv_menu_touch_clamp_offset_y(menu_layer, y);
-    if (y != clamped_y) {
-      scroll_layer_set_content_offset(&menu_layer->scroll_layer, GPoint(0, clamped_y), false);
-    }
+    prv_menu_touch_follow_stop(menu_layer);
+    prv_menu_touch_follow_rest(menu_layer);
     return;
   }
-  // A cancel means something else took over (gesture steal, window change): leave the carousel in
-  // a stable state immediately, without an animation that could outlive the handover.
   prv_menu_touch_settle_to_center(menu_layer, false /* animated */);
 }
 
@@ -2307,7 +2556,7 @@ void menu_layer_touch_handle_tap(MenuLayer *menu_layer, GPoint point_on_screen) 
   // Priority 2 — deliberate second tap on the already-centred selection activates it.
   if (menu_index_compare(&candidate, &menu_layer->selection.index) == 0) {
     prv_cancel_selection_animation(menu_layer);
-    prv_menu_activate_selected(menu_layer);
+    prv_menu_touch_activate_selected(menu_layer);
     menu_layer->double_tap_armed = false;
     return;
   }
@@ -2337,7 +2586,7 @@ void menu_layer_touch_handle_tap(MenuLayer *menu_layer, GPoint point_on_screen) 
     menu_layer_set_selected_index(menu_layer, final, MenuRowAlignNone, false);
     if (!menu_layer->tap_select_only &&
         menu_index_compare(&menu_layer->selection.index, &candidate) == 0) {
-      prv_menu_activate_selected(menu_layer);
+      prv_menu_touch_activate_selected(menu_layer);
     }
     return;
   }
@@ -2402,10 +2651,9 @@ static void prv_menu_ops_touchdown(void *w) {
   menu_layer_touch_handle_touchdown((MenuLayer *)w);
 }
 
-static void prv_menu_ops_pan_started(void *w) {
+void menu_layer_touch_handle_pan_started(MenuLayer *menu_layer) {
   // Touchdown-equivalent for the pan: stop any in-flight selection animation so the finger takes
   // over. The base offset is latched by the core via get_base_offset immediately after.
-  MenuLayer *menu_layer = w;
   prv_cancel_selection_animation(menu_layer);
   // Also stop a running settle/coast on the scroll offset itself; otherwise it and the first
   // throttled pan update both write the offset for up to one frame. A coast caught before its
@@ -2416,6 +2664,13 @@ static void prv_menu_ops_pan_started(void *w) {
   }
   menu_layer->touch_fling_active = false;
   scroll_layer_touch_fling_cleanup(&menu_layer->scroll_layer);
+  if (!menu_layer->center_focused) {
+    prv_menu_touch_follow_start(menu_layer);
+  }
+}
+
+static void prv_menu_ops_pan_started(void *w) {
+  menu_layer_touch_handle_pan_started((MenuLayer *)w);
 }
 
 static GPointReturn prv_menu_ops_get_base_offset(void *w) {

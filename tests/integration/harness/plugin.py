@@ -10,7 +10,7 @@ import pytest
 from pbl.lab import default_path as default_lab_path
 
 from harness import lab as labs
-from harness.build import Build
+from harness.build import FIRMWARE, Build
 from harness.errors import HarnessError, Unsupported
 
 pytest_plugins = ("harness.fixtures",)
@@ -20,10 +20,12 @@ DEVICE_TYPES = ("qemu", "native", "hardware")
 
 # Where a test applies; every one of them given must match the device.
 SCOPE_MARKERS = {
-    "boards": "boards(*names): only on these boards (e.g. obelix, qemu_emery)",
+    "boards": "boards(*names): only on these boards (e.g. obelix, qemu_pebble/m33)",
     "platforms": "platforms(*names): only on these platforms (emery, flint, gabbro)",
     "device_types": "device_types(*types): only on these device types (qemu, native, hardware)",
     "requires_config": "requires_config(*symbols): only when these Kconfig symbols are set",
+    "application": "application(path): only on builds of this application, as its "
+    "directory in the tree (e.g. a sample's); unmarked tests are for the firmware",
     "variants": "variants(*names): only on these firmware variants (normal, prf); "
     "unmarked tests are for normal",
     "integration_boards": "integration_boards(*names): with --integration, only on "
@@ -38,22 +40,27 @@ FIXTURE_NEEDS = {
 }
 
 
+def pytest_addhooks(pluginmanager):
+    from harness import hooks
+
+    pluginmanager.add_hookspecs(hooks)
+
+
 def pytest_addoption(parser):
     group = parser.getgroup("PebbleOS integration")
     group.addoption(
         "--lab",
         metavar="PATH",
         default=default_lab_path(),
-        help="Lab file: the hardware wired to this host (watches, power "
+        help="Lab file: the hardware wired to this host (devices, power "
         "supplies, Bluetooth dongles), which the setup is taken from (default: "
         "$PBL_LAB, else ~/.config/pbl/lab.yaml); the options below override it",
     )
     group.addoption(
-        "--watch",
-        "--lab-watch",
-        dest="lab_watch",
+        "--lab-device",
+        dest="lab_device",
         metavar="NAME",
-        help="The lab's watch to test, when several run the build",
+        help="The lab's device to test, when several run the build",
     )
     group.addoption(
         "--phone",
@@ -102,8 +109,7 @@ def pytest_addoption(parser):
         default=[],
         metavar="SCHEME:ADDRESS",
         help="Connect with this backend instead of the device's default; may "
-        "be repeated (serial:TTY[@BAUD], devconn:HOST[:PORT], "
-        "qemu:HOST:PORT)",
+        "be repeated (serial:TTY[@BAUD], devconn:HOST[:PORT])",
     )
     group.addoption(
         "--flash-before",
@@ -147,10 +153,18 @@ def pytest_addoption(parser):
         "--bt-hci",
         metavar="CONTROLLER",
         help="H4 controller for emulator and native builds with "
-        "CONFIG_BT_HCI_UART: 'virtual' for Bumble's software controllers, "
+        "CONFIG_NIMBLE_HCI_UART: 'virtual' for Bumble's software controllers, "
         "which also give the phone one (the default), 'lab' for the lab's "
         "first dongle (the phone taking its second), or the serial port of an "
         "hci_uart dongle (for QEMU, any -serial spec)",
+    )
+    group.addoption(
+        "--bt-addr",
+        metavar="ADDRESS",
+        help="Random static Bluetooth address an emulator or native build "
+        "uses, e.g. C0:00:00:00:00:01, to keep its identity across runs with "
+        "a controller that has no address of its own (default: its "
+        "controller's)",
     )
     group.addoption(
         "--ble-controller",
@@ -177,10 +191,12 @@ def pytest_addoption(parser):
         help="Power the watch from a PPK2 on PORT ('auto' to find it)",
     )
     group.addoption(
-        "--ppk2-voltage",
+        "--voltage",
+        dest="voltage_mv",
         type=int,
         metavar="MV",
-        help="VBAT the PPK2 supplies, in millivolts (default: 3800)",
+        help="The voltage the supply gives the device, in millivolts "
+        "(default: the device's in the lab)",
     )
 
 
@@ -224,21 +240,24 @@ def pytest_configure(config):
 def _resolve_setup(config, build, board, device_type):
     lab_path = config.getoption("lab")
     lab = labs.load(lab_path) if lab_path else None
-    return labs.resolve(
+    setup = labs.resolve(
         build if build is not None and board == build.board else None,
         device_type,
         {
             "serial": config.getoption("device_serial"),
             "serial_baud": config.getoption("device_serial_baud"),
             "ppk2": config.getoption("ppk2"),
-            "voltage_mv": config.getoption("ppk2_voltage"),
+            "voltage_mv": config.getoption("voltage_mv"),
             "bt_hci": config.getoption("bt_hci"),
             "ble_controller": config.getoption("ble_controller"),
-            "watch": config.getoption("lab_watch"),
+            "device": config.getoption("lab_device"),
             "phone": config.getoption("phone"),
         },
         lab,
     )
+    if device_type == "hardware":
+        setup.check_daemon()
+    return setup
 
 
 def _marker_args(item, name):
@@ -260,6 +279,9 @@ def _applies(item, config):
     if types and device_type and device_type not in types:
         return f"device type {device_type} not in {sorted(types)}"
     if build is not None and board == build.board:
+        applications = _marker_args(item, "application") or {FIRMWARE}
+        if build.application not in applications:
+            return f"application {build.application} not in {sorted(applications)}"
         variants = _marker_args(item, "variants") or {"normal"}
         if build.variant not in variants:
             return f"variant {build.variant} not in {sorted(variants)}"

@@ -28,8 +28,9 @@ is `BTN_TOUCH`, `ABS_X`, `ABS_Y` (sync); a gesture is `ABS_X`, `ABS_Y`,
 
 ## Touchscreens
 
-A touchscreen is a device of the touch class (`include/pbl/drivers/touch.h`).
-Its driver reports through the class, with `pbl_touch_report()` and
+A touchscreen is a device of the touch class
+(`include/pbl/drivers/input/touch.h`). Its driver reports through the class
+(`include/pbl/drivers/input/touch/driver.h`), with `pbl_touch_report()` and
 `pbl_touch_report_gesture()`, which map the controller coordinates to the
 display with the board's touchscreen properties (`touchscreen-size-x/y`,
 `touchscreen-inverted-x/y`, `touchscreen-swapped-x-y`) and report the
@@ -67,7 +68,7 @@ The firmware has three listeners:
 - The touch service (`pebble/services/touch/touch.c`) collects each report and
   passes it to `touch_handle_update()` and `touch_handle_gesture()`.
 - `pebble/system/reset_keys.c` hard resets the watch when BACK and SELECT are
-  held for 5 seconds, into PRF if UP is held too, except in MFG builds. It
+  held for 5 seconds, into PRF if UP is held too (`CONFIG_RESET_KEYS`). It
   has to work when every thread is wedged, so it times the hold with a
   kernel timer, which expires in the tick interrupt.
 
@@ -77,8 +78,8 @@ Injected input goes through the same path as the hardware:
 
 - `input report <key|abs|ges> <code> <value> [sync]` reports any event, and
   `input dump on` logs every event (`CONFIG_INPUT_SHELL`).
-- `button raw <btn> <0|1>` reports a button transition.
-- `button click` / `hold` / `multi` and the remote input endpoint
+- `pebble button raw <btn> <0|1>` reports a button transition.
+- `pebble button click` / `hold` / `multi` and the remote input endpoint
   (`pebble/kernel/remote_input.c`) report their button presses.
 
 Injected touch gestures (`touch_handle_injected_update()`) still go straight

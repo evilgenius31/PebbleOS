@@ -4,8 +4,6 @@
 #pragma once
 
 #include <pbl/kernel/heap.h>
-#include <pbl/services/app_glances/app_glance_service.h>
-#include <pbl/services/timeline/timeline_actions.h>
 
 #include <applib/accel_service_private.h>
 #include <applib/app_focus_service.h>
@@ -35,6 +33,8 @@
 #include <applib/ui/window_stack_private.h>
 #include <applib/unobstructed_area_service_private.h>
 #include <logging/logging_private.h>
+#include <pebble/services/app_glances/app_glance_service.h>
+#include <pebble/services/timeline/timeline_actions.h>
 
 struct _reent;
 
@@ -63,14 +63,14 @@ typedef struct AppStateInitParams {
   int16_t obstruction_origin_y;
 } AppStateInitParams;
 
-typedef struct MemorySegment MemorySegment;
+struct pbl_memory_segment;
 
 typedef struct JsRuntimeContext JsRuntimeContext;
 typedef struct JsMemoryAPIContext JsMemoryAPIContext;
 
 //! Allocate memory in the process' address space for AppState data and
 //! perform initial configuration.
-bool app_state_configure(MemorySegment *app_state_ram, ProcessAppSDKType sdk_type,
+bool app_state_configure(struct pbl_memory_segment *app_state_ram, ProcessAppSDKType sdk_type,
                          int16_t obstruction_origin_y);
 
 //! Finish initializing AppState from within the running app task.

@@ -13,7 +13,6 @@
 #include <pbl/kernel/mpu.h>
 #include <pbl/kernel/time.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/animation_service.h>
 #include <pbl/util/math.h>
 
 #include <applib/app_logging.h>
@@ -21,6 +20,7 @@
 #include <applib/legacy2/ui/animation_legacy2.h>
 #include <applib/legacy2/ui/animation_private_legacy2.h>
 #include <kernel/kernel_applib_state.h>
+#include <pebble/services/animation_service.h>
 #include <process_state/app_state/app_state.h>
 
 #ifdef CONFIG_SHELL
@@ -28,7 +28,7 @@
 #endif
 #include <pbl/util/testing.h>
 
-KERNEL_READONLY_DATA static bool s_paused = false;
+PBL_KERNEL_READONLY_DATA static bool s_paused = false;
 
 static void prv_run(AnimationState *state, uint32_t now, AnimationPrivate *top_level_animation,
                     uint32_t top_level_start_time, bool do_update);
@@ -205,7 +205,7 @@ static uint32_t prv_get_total_duration(AnimationState *state, AnimationPrivate *
       if (child_duration == PLAY_DURATION_INFINITE) {
         return PLAY_DURATION_INFINITE;
       }
-      max_child_duration = MAX(max_child_duration, child_duration);
+      max_child_duration = PBL_MAX(max_child_duration, child_duration);
     }
     duration += max_child_duration;
 
@@ -296,7 +296,7 @@ static void prv_reschedule_timer(AnimationState *state, uint32_t rate_control_de
   }
   const uint32_t now = prv_get_ms_since_system_start();
   const int32_t delta_ms = serial_distance32(now, animation->abs_start_time_ms);
-  const uint32_t interval_ms = MAX(delta_ms, 0) + rate_control_delay_ms;
+  const uint32_t interval_ms = PBL_MAX(delta_ms, 0) + rate_control_delay_ms;
 
   // The animation service will call animation_private_timer_callback() when the timer fires
   animation_service_timer_schedule(interval_ms);
@@ -678,7 +678,7 @@ static uint32_t prv_get_time_normalized_raw(const AnimationPrivate *animation, u
     // animation->duration_ms/2 added in for round to nearest
     time_normalized_raw = (ANIMATION_NORMALIZED_MAX * rel_ms_running + animation->duration_ms / 2) /
                           animation->duration_ms;
-    time_normalized_raw = MIN(time_normalized_raw, ANIMATION_NORMALIZED_MAX);
+    time_normalized_raw = PBL_MIN(time_normalized_raw, ANIMATION_NORMALIZED_MAX);
   }
   return time_normalized_raw;
 }
@@ -712,6 +712,8 @@ bool animation_get_progress(Animation *animation_h, AnimationProgress *progress_
 static bool prv_run_animation(AnimationState *state, AnimationPrivate *animation,
                               const uint32_t now, bool do_update) {
   bool blocked_on_children_complete = false;
+  // The handlers may destroy the animation: it is looked up again after each
+  Animation *const handle = animation->handle;
 
   // Play count of 0 should have never been scheduled.
   PBL_ASSERTN(animation->play_count != 0);
@@ -719,6 +721,9 @@ static bool prv_run_animation(AnimationState *state, AnimationPrivate *animation
   // If this is the animation's first frame, call the 'started' handler:
   if (animation->handlers.started && !animation->started) {
     animation->handlers.started(animation->handle, animation->context);
+    if (!prv_find_animation_by_handle(state, handle, true /* quiet */)) {
+      return false;
+    }
   }
   animation->started = true;
 
@@ -728,6 +733,9 @@ static bool prv_run_animation(AnimationState *state, AnimationPrivate *animation
   // Call the update procedure?
   if (do_update || (completed && !animation->is_completed)) {
     animation_private_update(state, animation, time_normalized_raw);
+    if (!prv_find_animation_by_handle(state, handle, true /* quiet */)) {
+      return false;
+    }
   }
 
   // If completed, either reschedule it now if it needs to be repeated or unschedule it (which
@@ -1033,7 +1041,7 @@ void animation_private_state_init(AnimationState *state) {
 #endif
 
   // If this a legacy 2.0 application, instantiate the 2.0 legacy animation support
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_APP_INSTALL
   if (process_manager_compiled_with_legacy2_sdk()) {
     animation_legacy2_private_init_scheduler((AnimationLegacy2Scheduler *)state);
     return;
@@ -1116,8 +1124,8 @@ void animation_private_timer_callback(void *context) {
   const int32_t frame_interval_ms = serial_distance32(state->aux->last_frame_time_ms, now);
   const int32_t error_ms = frame_interval_ms - CONFIG_PLATFORM_ANIMATION_RENDER_INTERVAL_MS;
   const int32_t theoretic_delay_ms = state->aux->last_delay_ms - error_ms;
-  const uint32_t delay_ms =
-      CLIP(theoretic_delay_ms, (int32_t)0, (int32_t)CONFIG_PLATFORM_ANIMATION_RENDER_INTERVAL_MS);
+  const uint32_t delay_ms = PBL_CLAMP(theoretic_delay_ms, (int32_t)0,
+                                      (int32_t)CONFIG_PLATFORM_ANIMATION_RENDER_INTERVAL_MS);
 
   prv_reschedule_timer(state, delay_ms);
   state->aux->last_delay_ms = delay_ms;
@@ -1214,6 +1222,10 @@ bool animation_schedule(Animation *animation_h) {
     const bool allow_auto_destroy = (animation->play_count == 0);
     prv_unschedule_animation(state, animation, false /*finished=false*/, allow_auto_destroy,
                              false /*force_destroy*/, true /*teardown*/);
+    if (allow_auto_destroy) {
+      // Nothing to play, and the animation may be gone
+      return true;
+    }
   }
 
   // Schedule it
@@ -1700,7 +1712,7 @@ bool animation_set_elapsed(Animation *parent_h, uint32_t elapsed_ms) {
     if (remaining == 0) {
       break;
     }
-    virtual_now += MIN(ANIMATION_TARGET_FRAME_INTERVAL_MS, remaining);
+    virtual_now += PBL_MIN(ANIMATION_TARGET_FRAME_INTERVAL_MS, remaining);
   }
 
   // Now, go and backup the abs_start_time_ms of the animations we skipped ahead on
@@ -1782,12 +1794,12 @@ Animation *animation_clone(Animation *animation_h) {
 
 // -------------------------------------------------------------------------------------------
 void animation_private_pause(void) {
-  KERNEL_READONLY_DATA_SET(s_paused, true);
+  PBL_KERNEL_READONLY_DATA_SET(s_paused, true);
 }
 
 // -------------------------------------------------------------------------------------------
 void animation_private_resume(void) {
-  KERNEL_READONLY_DATA_SET(s_paused, false);
+  PBL_KERNEL_READONLY_DATA_SET(s_paused, false);
 }
 
 #ifdef CONFIG_SHELL

@@ -18,20 +18,8 @@ config RAM_SHELL
       The ram shell command, to show the use and power state of the
       external RAM, and to check that it keeps what is written to it.
 
-config RAM_HYPERRAM
-    bool "HyperRAM"
-    default DT_HAS_CYPRESS_HYPERRAM_ENABLED
-    select REGULATOR
-    select HYPERBUS
-    help
-      Support for HyperRAM, PSRAM with a HyperBus interface, on a
-      HyperBus controller.
-
-config RAM_QEMU
-    bool "QEMU PSRAM"
-    default DT_HAS_QEMU_PEBBLE_PSRAM_ENABLED
-    depends on SOC_QEMU_PEBBLE
-    help
-      Support for the PSRAM of the QEMU Pebble machines.
+rsource "Kconfig.hyperram"
+rsource "Kconfig.stm32_fmc"
+rsource "Kconfig.qemu"
 
 endif # RAM

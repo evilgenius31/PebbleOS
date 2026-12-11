@@ -6,86 +6,14 @@ driver class. They live in `samples/`, and are meant to be read, run and
 copied from.
 
 ```{toctree}
-:maxdepth: 1
-:caption: Kernel
+:maxdepth: 2
 
-kernel/threads.md
-kernel/mutex.md
-kernel/semaphore.md
-kernel/msgq.md
-kernel/poll.md
-kernel/timer.md
-kernel/work.md
-kernel/delayed_work.md
-kernel/heap.md
-kernel/time.md
-kernel/idle.md
-```
-
-```{toctree}
-:maxdepth: 1
-:caption: Classic synchronization problems
-
-kernel/classic/dining_philosophers.md
-kernel/classic/bounded_buffer.md
-kernel/classic/readers_writers.md
-kernel/classic/sleeping_barber.md
-kernel/classic/priority_inversion.md
-kernel/classic/barrier.md
-```
-
-```{toctree}
-:maxdepth: 1
-:caption: Subsystems
-
-subsys/crc/checksums.md
-subsys/crypto/sha256.md
-subsys/crypto/aes.md
-subsys/fs/files.md
-subsys/settings/store.md
-subsys/i18n/catalog.md
-subsys/input/events.md
-subsys/loader/image.md
-subsys/logging/levels.md
-subsys/profiler/nodes.md
-subsys/shell/commands.md
-subsys/task_wdt/stall.md
-```
-
-```{toctree}
-:maxdepth: 1
-:caption: Drivers
-
-drivers/accel.md
-drivers/als.md
-drivers/backlight.md
-drivers/battery.md
-drivers/display.md
-drivers/flash.md
-drivers/gpu.md
-drivers/mag.md
-drivers/mic.md
-drivers/ram.md
-drivers/rng.md
-drivers/rtc.md
-drivers/speaker.md
-drivers/temp.md
-drivers/touch.md
-drivers/vibe.md
-```
-
-```{toctree}
-:maxdepth: 1
-:caption: Rust
-
+kernel/index.md
+subsys/index.md
+drivers/index.md
+third_party/index.md
 rust/index.md
-```
-
-```{toctree}
-:maxdepth: 1
-:caption: Benchmarks
-
-benchmarks/kernel.md
+benchmarks/index.md
 ```
 
 `samples/hello_world` is the smallest one, described in
@@ -96,7 +24,7 @@ benchmarks/kernel.md
 A sample is configured, built and run as any application:
 
 ```shell
-pbl configure --board qemu_emery samples/kernel/work
+pbl configure --board qemu_pebble/m33 samples/kernel/work
 pbl build
 pbl run
 ```
@@ -112,7 +40,7 @@ pbl samples samples/kernel/work
 
 ```text
 PASS  kernel/work (3.6 s)
-qemu_emery: 1 passed
+qemu_pebble/m33: 1 passed
 ```
 
 ## Samples are tests
@@ -139,7 +67,11 @@ Single quotes keep YAML from reading the backslashes.
 | `boards` | The boards the sample is for, when it needs hardware not all have (default: every board) |
 | `skip` | The boards the sample is not for, when few lack what it needs |
 | `roles` | The roles the sample uses, as in `roles.yml`: it is skipped on boards that give one of them no device, counting its own `roles.yml` and `boards/<board>.roles.yml` |
-| `addons` | The add-ons plugged into the board, from `boards/addons`: their devices and roles count for it |
+| `addons` | The add-ons plugged into the board, from `boards/addons`: their devices and roles count for it. A list for every board, or a mapping of board names to lists |
+| `integration` | The boards that cover the sample, e.g. one per SoC family or per driver it exercises, with the revision of boards that have revisions, as `obelix@pvt`: `pbl samples --integration`, which CI runs, builds and runs it on each of those, and stops at a sample that names none. Name one board per SoC the sample covers; only `hello_world`, the smoke test, names every board, as `*`. A pattern names every board, revision, core and variant that matches it, leaving out those the sample is not for or that lack its roles |
+| `build_only` | Whether `pbl samples --integration` only builds the sample, when running it takes long and its code is checked well enough elsewhere (default: false) |
+
+The entries of `boards`, `skip` and `integration` can be shell patterns, such as `nrf*` or `*`.
 
 ## Writing a sample
 

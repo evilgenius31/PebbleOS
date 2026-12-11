@@ -3,8 +3,7 @@
 
 #pragma once
 
-#include <pbl/services/evented_timer.h>
-
+#include <applib/app_timer.h>
 #include <applib/ui/animation.h>
 #include <applib/ui/progress_layer.h>
 #include <applib/ui/window.h>
@@ -59,9 +58,9 @@ struct ProgressWindow {
   ProgressWindowState state;
 
   //! Timer to fill the bar with fake progress at the beginning
-  EventedTimerID fake_progress_timer;
+  AppTimer *fake_progress_timer;
   //! Timer to keep the failure peek layer on screen for a bit before finishing
-  EventedTimerID peek_layer_timer;
+  AppTimer *peek_layer_timer;
   //! The progress we've indicated so far
   int16_t progress_percent;
   //! Maximum fake progress

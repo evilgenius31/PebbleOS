@@ -12,12 +12,13 @@
 #include <pbl/pp/endpoint.h>
 #include <pbl/pp/send.h>
 #include <pbl/pp/session.h>
-#include <pbl/services/imaging.h>
+#include <pbl/util/byteorder.h>
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
 
 #include <applib/graphics/gtypes.h>
 #include <kernel/event_loop.h>
+#include <pebble/services/imaging.h>
 
 PBL_LOG_MODULE_DEFINE(service_imaging, DEFAULT_LOG_LEVEL);
 
@@ -69,14 +70,14 @@ void imaging_image_destroy(GBitmap *bitmap) {
 }
 
 static void prv_rx_reset(uint8_t type) {
-  if (type < ARRAY_LENGTH(s_rx)) {
+  if (type < PBL_ARRAY_SIZE(s_rx)) {
     imaging_image_destroy(s_rx[type].bitmap);
     s_rx[type] = (Reassembly){};
   }
 }
 
 void imaging_register_handler(ImagingImageType image_type, ImagingReceivedHandler handler) {
-  if (image_type < ARRAY_LENGTH(s_handlers)) {
+  if (image_type < PBL_ARRAY_SIZE(s_handlers)) {
     s_handlers[image_type] = handler;
   }
 }
@@ -97,7 +98,7 @@ static void prv_check_stalled(void *data) {
   const uint64_t now = pbl_uptime_ms();
   bool active = false;
 
-  for (uint8_t type = 0; type < ARRAY_LENGTH(s_rx); type++) {
+  for (uint8_t type = 0; type < PBL_ARRAY_SIZE(s_rx); type++) {
     Reassembly *rx = &s_rx[type];
     if (!rx->active) {
       continue;
@@ -131,7 +132,7 @@ static void prv_drop(uint8_t type, uint8_t token, uint32_t size, const char *rea
               (unsigned int)stats.max_free);
 
   prv_rx_reset(type);
-  ImagingTransferFailedHandler handler = (type < ARRAY_LENGTH(s_transfer_failed_handlers))
+  ImagingTransferFailedHandler handler = (type < PBL_ARRAY_SIZE(s_transfer_failed_handlers))
                                              ? s_transfer_failed_handlers[type]
                                              : nullptr;
   if (handler) {
@@ -147,7 +148,7 @@ static uint8_t prv_response_type(const ImagingResponseHeader *hdr) {
 }
 
 static void prv_deliver(uint8_t token, uint8_t type, GBitmap *bitmap) {
-  ImagingReceivedHandler handler = (type < ARRAY_LENGTH(s_handlers)) ? s_handlers[type] : nullptr;
+  ImagingReceivedHandler handler = (type < PBL_ARRAY_SIZE(s_handlers)) ? s_handlers[type] : nullptr;
   if (handler) {
     handler(token, bitmap);
   } else {
@@ -184,8 +185,8 @@ bool imaging_request_album_art(uint8_t token, ImagingFormat format, uint16_t wid
     return false;
   }
   struct pbl_pp_session *session = pbl_pp_session_get_system();
-  const size_t title_len = title ? MIN(strlen(title), 255) : 0;
-  const size_t artist_len = artist ? MIN(strlen(artist), 255) : 0;
+  const size_t title_len = title ? PBL_MIN(strlen(title), 255) : 0;
+  const size_t artist_len = artist ? PBL_MIN(strlen(artist), 255) : 0;
   uint8_t payload[sizeof(ImagingRequestHeader) + 2 + 255 + 255];
   ImagingRequestHeader *hdr = (ImagingRequestHeader *)payload;
   hdr->cmd = ImagingCmdIDRequest;
@@ -276,7 +277,7 @@ void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t
     return;
   }
 
-  if (type >= ARRAY_LENGTH(s_rx)) {
+  if (type >= PBL_ARRAY_SIZE(s_rx)) {
     PBL_LOG_WRN("Drop chunk of unknown type=%u", type);
     return;
   }
@@ -290,8 +291,8 @@ void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t
       prv_drop(type, hdr->token, length, "short image header");
       return;
     }
-    const uint16_t width = cursor[0] | (cursor[1] << 8);
-    const uint16_t height = cursor[2] | (cursor[3] << 8);
+    const uint16_t width = pbl_get_le16(&cursor[0]);
+    const uint16_t height = pbl_get_le16(&cursor[2]);
     const uint8_t format = cursor[4];
     const uint8_t palette_count = cursor[5];
     cursor += 6;
@@ -314,7 +315,7 @@ void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t
     }
 
     ImagingWillReceiveHandler will_receive =
-        (type < ARRAY_LENGTH(s_will_receive_handlers)) ? s_will_receive_handlers[type] : nullptr;
+        (type < PBL_ARRAY_SIZE(s_will_receive_handlers)) ? s_will_receive_handlers[type] : nullptr;
     if (will_receive) {
       will_receive(hdr->token);
     }
@@ -381,9 +382,8 @@ void imaging_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t
   }
 }
 
-#ifndef CONFIG_RECOVERY_FW
-PBL_PP_ENDPOINT_DEFINE_MAIN(PBL_PP_ENDPOINT_IMAGING, PBL_PP_ACCESS_PRIVATE,
-                            imaging_protocol_msg_callback);
+#ifdef CONFIG_SERVICE_IMAGING_ENDPOINT
+PBL_PP_ENDPOINT_DEFINE_MAIN(PBL_PP_ENDPOINT_IMAGING, imaging_protocol_msg_callback);
 #endif
 
 void imaging_handle_comm_session_event(const PebbleCommSessionEvent *event) {
@@ -395,7 +395,7 @@ void imaging_handle_comm_session_event(const PebbleCommSessionEvent *event) {
   // the endpoint receiver, so touching s_rx is safe. Also clear the unsupported-type latch here
   // rather than relying solely on the pointer comparison in prv_type_latched_unsupported: a
   // future session could be allocated at the address of the freed one.
-  for (uint8_t type = 0; type < ARRAY_LENGTH(s_rx); type++) {
+  for (uint8_t type = 0; type < PBL_ARRAY_SIZE(s_rx); type++) {
     if (s_rx[type].active) {
       prv_drop(type, s_rx[type].token, s_rx[type].total_bytes, "session closed");
     } else {

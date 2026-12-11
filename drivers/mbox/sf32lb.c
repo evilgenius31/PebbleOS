@@ -5,6 +5,7 @@
 
 #include <pbl/devicetree.h>
 #include <pbl/drivers/mbox/sf32lb.h>
+#include <pbl/kernel/compiler.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/kernel/mmio.h>
 #include <pbl/util/bits.h>
@@ -15,7 +16,7 @@
 static_assert(PBL_MBOX_SF32LB_NUM_DOORBELLS == SF32LB52_MAILBOX_NUM_CHANNELS);
 
 static const struct pbl_mbox_sf32lb *prv_mbox(const struct pbl_mbox_controller *ctrl) {
-  return container_of(ctrl, const struct pbl_mbox_sf32lb, ctrl);
+  return PBL_CONTAINER_OF(ctrl, const struct pbl_mbox_sf32lb, ctrl);
 }
 
 static bool prv_is_rx(const struct pbl_mbox_sf32lb *mbox) {
@@ -87,11 +88,8 @@ const struct pbl_mbox_controller_ops pbl_mbox_sf32lb_ops = {
 };
 
 int pbl_mbox_sf32lb_init(const struct pbl_device *dev) {
-  const struct pbl_mbox_sf32lb *mbox = container_of(dev, const struct pbl_mbox_sf32lb, ctrl.dev);
-
-  if (mbox->clk.ctrl == nullptr) {
-    return 0;
-  }
+  const struct pbl_mbox_sf32lb *mbox =
+      PBL_CONTAINER_OF(dev, const struct pbl_mbox_sf32lb, ctrl.dev);
 
   return pbl_clk_enable(&mbox->clk);
 }
@@ -102,7 +100,7 @@ void pbl_mbox_sf32lb_irq_handler(const struct pbl_mbox_sf32lb *mbox) {
   pbl_writel(status, mbox->base + SF32LB52_MAILBOX_C1ICR_OFFSET);
 
   while (status != 0U) {
-    uint8_t bit = (uint8_t)__builtin_ctz(status);
+    uint8_t bit = (uint8_t)PBL_CTZ(status);
 
     pbl_mbox_chan_received(&mbox->ctrl, bit, nullptr);
     status &= status - 1U;

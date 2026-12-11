@@ -3,7 +3,7 @@
 
 #include "mfg_command.h"
 
-#if defined(CONFIG_SHELL) && defined(CONFIG_RECOVERY_FW)
+#if defined(CONFIG_SHELL) && defined(CONFIG_MFG_MODE)
 #include <errno.h>
 #include <inttypes.h>
 #include <string.h>
@@ -13,9 +13,9 @@
 
 #include <kernel/util/factory_reset.h>
 #include <mfg/mfg_info.h>
-#include <system/bootbits.h>
+#include <pebble/boot/bootbit.h>
 
-#ifdef CONFIG_MFG
+#ifdef CONFIG_MFG_INFO_WRITE
 #define MFG_WRITE_OPT 1
 #else
 #define MFG_WRITE_OPT 0
@@ -26,7 +26,7 @@ static int prv_cmd_standby(const struct pbl_shell *sh, size_t argc, char **argv)
 }
 
 static int prv_cmd_consumer(const struct pbl_shell *sh, size_t argc, char **argv) {
-  boot_bit_set(BOOT_BIT_FORCE_PRF);
+  (void)bootbit_set(BOOTBIT_FORCE_PRF);
   factory_reset(true /* should_shutdown */);
   return 0;
 }

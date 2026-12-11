@@ -3,6 +3,7 @@
 
 #include <string.h>
 
+#include <pbl/drivers/audio/driver.h>
 #include <pbl/drivers/audio/sim.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/kernel/malloc.h>
@@ -25,6 +26,8 @@ struct pbl_audio_sim_mic_state {
   int16_t *ring;
   size_t ring_read;
   size_t ring_count;
+  // Queued samples per sample recorded
+  size_t step;
   uint8_t idx;
 };
 
@@ -34,20 +37,22 @@ struct pbl_audio_sim_mic {
 };
 
 static const struct pbl_audio_sim_mic *prv_dev(const struct pbl_audio_dai *dai) {
-  return container_of(dai, const struct pbl_audio_sim_mic, dai);
+  return PBL_CONTAINER_OF(dai, const struct pbl_audio_sim_mic, dai);
 }
 
 static void prv_fill(struct pbl_audio_sim_mic_state *state, int16_t *out, size_t count) {
   size_t filled = 0U;
 
   pbl_mutex_lock(&state->lock, PBL_FOREVER);
-  while (state->ring != nullptr && filled < count && state->ring_count > 0U) {
-    size_t run = MIN(count - filled, MIN(state->ring_count, RING_SAMPLES - state->ring_read));
+  while (state->ring != nullptr && filled < count && state->ring_count >= state->step) {
+    int32_t sum = 0;
 
-    memcpy(&out[filled], &state->ring[state->ring_read], run * sizeof(int16_t));
-    filled += run;
-    state->ring_read = (state->ring_read + run) % RING_SAMPLES;
-    state->ring_count -= run;
+    for (size_t i = 0U; i < state->step; i++) {
+      sum += state->ring[(state->ring_read + i) % RING_SAMPLES];
+    }
+    out[filled++] = (int16_t)(sum / (int32_t)state->step);
+    state->ring_read = (state->ring_read + state->step) % RING_SAMPLES;
+    state->ring_count -= state->step;
   }
   pbl_mutex_unlock(&state->lock);
 
@@ -56,15 +61,16 @@ static void prv_fill(struct pbl_audio_sim_mic_state *state, int16_t *out, size_t
 
 static void prv_timer_fn(struct pbl_work *work) {
   struct pbl_audio_sim_mic_state *state =
-      container_of(work, struct pbl_audio_sim_mic_state, timer.work);
+      PBL_CONTAINER_OF(work, struct pbl_audio_sim_mic_state, timer.work);
   const struct pbl_audio_sim_mic *mic = state->mic;
-  const struct pbl_audio_state *audio_state = pbl_audio_dai_card(&mic->dai)->state;
+  const struct pbl_audio_stream *stream =
+      pbl_audio_stream(pbl_audio_dai_card(&mic->dai), PBL_AUDIO_CAPTURE);
 
-  if (pbl_audio_is_running(pbl_audio_dai_card(&mic->dai))) {
-    prv_fill(state, pbl_audio_period(pbl_audio_dai_card(&mic->dai), state->idx),
-             audio_state->stream.period_frames);
-    state->idx = (state->idx + 1U) % audio_state->stream.periods;
-    pbl_audio_period_elapsed(pbl_audio_dai_card(&mic->dai));
+  if (pbl_audio_is_running(pbl_audio_dai_card(&mic->dai), PBL_AUDIO_CAPTURE)) {
+    prv_fill(state, pbl_audio_period(pbl_audio_dai_card(&mic->dai), PBL_AUDIO_CAPTURE, state->idx),
+             stream->period_frames);
+    state->idx = (state->idx + 1U) % stream->periods;
+    pbl_audio_period_elapsed(pbl_audio_dai_card(&mic->dai), PBL_AUDIO_CAPTURE);
   }
 
   // prv_stop() can land while this runs
@@ -99,7 +105,7 @@ void pbl_audio_sim_mic_write(const struct pbl_audio *mic, const void *pcm, size_
 
   write = (state->ring_read + state->ring_count) % RING_SAMPLES;
   while (count > 0U) {
-    size_t run = MIN(count, RING_SAMPLES - write);
+    size_t run = PBL_MIN(count, RING_SAMPLES - write);
 
     memcpy(&state->ring[write], data, run * sizeof(int16_t));
     data += run * sizeof(int16_t);
@@ -121,8 +127,13 @@ static int prv_init(const struct pbl_audio_dai *dai) {
   return 0;
 }
 
-static void prv_get_caps(const struct pbl_audio_dai *dai, struct pbl_audio_caps *caps) {
-  caps->rates = PBL_AUDIO_RATE_16000;
+static void prv_get_caps(const struct pbl_audio_dai *dai, enum pbl_audio_dir dir,
+                         struct pbl_audio_caps *caps) {
+  if (dir != PBL_AUDIO_CAPTURE) {
+    return;
+  }
+
+  caps->rates = PBL_AUDIO_RATE_8000 | PBL_AUDIO_RATE_16000;
   caps->min_channels = 1U;
   caps->max_channels = 1U;
 }
@@ -135,17 +146,18 @@ static void prv_free_ring(struct pbl_audio_sim_mic_state *state) {
   pbl_mutex_unlock(&state->lock);
 }
 
-static int prv_start(const struct pbl_audio_dai *dai, const struct pbl_audio_stream *stream,
-                     int32_t gain_mdb, bool mute) {
+static int prv_start(const struct pbl_audio_dai *dai, enum pbl_audio_dir dir,
+                     const struct pbl_audio_stream *stream, int32_t gain_mdb, bool mute) {
   const struct pbl_audio_sim_mic *mic = prv_dev(dai);
   struct pbl_audio_sim_mic_state *state = mic->state;
-  uint32_t period_ms = DIVIDE_CEIL(stream->period_frames * MS_PER_S, stream->rate);
+  uint32_t period_ms = PBL_DIV_ROUND_UP(stream->period_frames * MS_PER_S, stream->rate);
 
   // Without the ring the host audio is dropped and the client records silence
   pbl_mutex_lock(&state->lock, PBL_FOREVER);
   state->ring = pbl_malloc(RING_SAMPLES * sizeof(int16_t));
   state->ring_read = 0U;
   state->ring_count = 0U;
+  state->step = RATE / stream->rate;
   state->idx = 0U;
   pbl_mutex_unlock(&state->lock);
 
@@ -156,7 +168,7 @@ static int prv_start(const struct pbl_audio_dai *dai, const struct pbl_audio_str
   return 0;
 }
 
-static int prv_stop(const struct pbl_audio_dai *dai) {
+static int prv_stop(const struct pbl_audio_dai *dai, enum pbl_audio_dir dir) {
   struct pbl_audio_sim_mic_state *state = prv_dev(dai)->state;
 
   pbl_irq_lock();
@@ -178,7 +190,7 @@ static const struct pbl_audio_dai_ops s_ops = {
 PBL_AUDIO_DAI_STATE_DEFINE(s_sim_mic);
 static struct pbl_audio_sim_mic_state s_sim_mic_state;
 static const struct pbl_audio_sim_mic s_sim_mic = {
-  .dai = PBL_AUDIO_DAI_INIT(s_sim_mic, "sim_mic", PBL_AUDIO_CAPTURE, &s_ops, nullptr),
+  .dai = PBL_AUDIO_DAI_INIT(s_sim_mic, "sim_mic", nullptr, &s_ops),
   .state = &s_sim_mic_state,
 };
 PBL_DEVICE_REGISTER(s_sim_mic, &s_sim_mic.dai.dev);

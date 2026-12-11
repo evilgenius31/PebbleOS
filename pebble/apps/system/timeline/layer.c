@@ -12,10 +12,6 @@
 
 #include <pbl/kernel/assert.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/timeline/layout_layer.h>
-#include <pbl/services/timeline/timeline_layout.h>
-#include <pbl/services/timeline/timeline_resources.h>
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
 #include <pbl/util/struct.h>
@@ -33,6 +29,10 @@
 #include <applib/ui/window.h>
 #include <kernel/ui/kernel_ui.h>
 #include <kernel/ui/system_icons.h>
+#include <pebble/services/clock.h>
+#include <pebble/services/timeline/layout_layer.h>
+#include <pebble/services/timeline/timeline_layout.h>
+#include <pebble/services/timeline/timeline_resources.h>
 #include <popups/timeline/peek_animations.h>
 #include <process_state/app_state/app_state.h>
 #include <resource/resource_ids.auto.h>
@@ -221,7 +221,7 @@ static int16_t prv_get_height_offset(TimelineLayer *layer, const TimelineLayerSt
 
 static void prv_get_frame_for_style(TimelineLayer *layer, const TimelineLayerStyle *style,
                                     int index, GRect *frame) {
-  index = CLIP(index, 0, TIMELINE_NUM_ITEMS_IN_TIMELINE_LAYER - 1);
+  index = PBL_CLAMP(index, 0, TIMELINE_NUM_ITEMS_IN_TIMELINE_LAYER - 1);
   const int16_t width = layer->layer.bounds.size.w - (style->left_margin + style->right_margin);
   const uint16_t height = (prv_get_mode(index) == LayoutLayerModePinnedThin)
                               ? style->thin_pin_height
@@ -345,7 +345,7 @@ static void prv_destroy_layout(TimelineLayer *layer, int index) {
 }
 
 static void prv_destroy_nonvisible_items(TimelineLayer *layer) {
-  for (int i = 0; i < (int)ARRAY_LENGTH(s_nonvisible_items); i++) {
+  for (int i = 0; i < (int)PBL_ARRAY_SIZE(s_nonvisible_items); i++) {
     TimelineLayout *timeline_layout = layer->layouts[s_nonvisible_items[i]];
     if (timeline_layout) {
       prv_destroy_layout(layer, s_nonvisible_items[i]);
@@ -377,7 +377,7 @@ static void prv_hide_non_current_day_items(TimelineLayer *layer) {
 
 static void prv_reset_layouts(TimelineLayer *layer) {
   int num_items = timeline_model_get_num_items();
-  for (int i = 0; i < (int)ARRAY_LENGTH(s_visible_items); i++) {
+  for (int i = 0; i < (int)PBL_ARRAY_SIZE(s_visible_items); i++) {
     if (layer->layouts[s_visible_items[i]]) {
       prv_destroy_layout(layer, s_visible_items[i]);
     }
@@ -393,7 +393,7 @@ static void prv_reset_layouts(TimelineLayer *layer) {
 }
 
 static void prv_update_pins_mode(TimelineLayer *layer) {
-  for (int i = 0; i < (int)ARRAY_LENGTH(s_visible_items); i++) {
+  for (int i = 0; i < (int)PBL_ARRAY_SIZE(s_visible_items); i++) {
     TimelineLayout *timeline_layout = layer->layouts[s_visible_items[i]];
     if (timeline_layout) {
       LayoutLayerMode mode = prv_get_mode(i + 1);
@@ -666,7 +666,7 @@ static void prv_draw_round_flip(GContext *ctx, const GRect *layer_bounds, const 
   if (sidebar_x <= flip_point_x) {
     // Don't draw the circle in the flip region overlap; we want an instantaneous jump past this
     // region during the flip
-    const int16_t circle_left_edge_x = MIN(sidebar_x, flip_point_x);
+    const int16_t circle_left_edge_x = PBL_MIN(sidebar_x, flip_point_x);
     GPoint circle_center = GPoint(circle_left_edge_x + circle_radius, bounds_center.y);
     if (!on_right) {
       circle_center.x = layer_bounds->size.w - circle_center.x;
@@ -989,7 +989,7 @@ void timeline_layer_init(TimelineLayer *layer, const GRect *frame_ref,
   layer_set_clips(&layer->layer, false);
   layer_set_update_proc(&layer->layer, prv_update_proc);
   TimelineIterState *state = timeline_model_get_current_state();
-  layer->current_day = NULL_SAFE_FIELD_ACCESS(state, current_day, 0);
+  layer->current_day = PBL_NULL_SAFE_FIELD_ACCESS(state, current_day, 0);
   const TimelineLayerStyle *style = prv_get_style();
   // The arrow is inverted on round, so hide it by extending the width of the sidebar
   layer->sidebar_width = frame_ref->size.w + PBL_IF_ROUND_ELSE(style->sidebar_arrow_size.w, 0);

@@ -9,6 +9,7 @@ set(sources
   endpoint.c
   endpoint2.c
   endpoint_private.c
+  faithful.c
   health_db.c
   ios_notif_pref_db.c
   notif_db.c
@@ -21,7 +22,9 @@ set(sources
   timeline_item_storage.c
   util.c
   watch_app_prefs_db.c
-  weather_db.c
 )
+if(CONFIG_SERVICE_WEATHER)
+  list(APPEND sources weather_db.c)
+endif()
 pbl_library()
 pbl_library_sources(${sources})

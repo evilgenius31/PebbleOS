@@ -12,13 +12,13 @@
 #include <pbl/kernel/syscall.h>
 #include <pbl/kernel/time.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/light.h>
-#include <pbl/services/speaker/speaker_service.h>
-#include <pbl/services/vibe_pattern.h>
+#include <pbl/util/memory_segment.h>
 
 #include <kernel/pebble_tasks.h>
-#include <kernel/util/segment.h>
 #include <kernel/util/task_init.h>
+#include <pebble/services/light.h>
+#include <pebble/services/speaker/speaker_service.h>
+#include <pebble/services/vibe_pattern.h>
 #include <popups/crashed_ui.h>
 #include <process_management/app_install_manager.h>
 #include <process_management/app_manager.h>
@@ -33,7 +33,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#if defined(CONFIG_SHELL) && !defined(CONFIG_RECOVERY_FW)
+#if defined(CONFIG_SHELL) && defined(CONFIG_APP_INSTALL)
 #include <pbl/shell/shell.h>
 #endif
 
@@ -132,8 +132,7 @@ static bool prv_has_user_stack(const PebbleProcessMd *app_md) {
 bool worker_manager_launch_new_worker_with_args(const PebbleProcessMd *app_md, const void *args) {
   PBL_ASSERT_TASK(PebbleTask_KernelMain);
 
-  // Don't launch workers in recovery mode to reduce the chance of crashes
-#ifdef CONFIG_RECOVERY_FW
+#ifndef CONFIG_APP_INSTALL
   return false;
 #endif
 
@@ -177,20 +176,20 @@ bool worker_manager_launch_new_worker_with_args(const PebbleProcessMd *app_md, c
   // ...and the smaller one is carved out of the stack, so all workers keep the same usable size.
   const size_t stack_size = prv_get_worker_stack_size(app_md) - CONFIG_KERNEL_USER_STACK_GUARD_SIZE;
 
-  MemorySegment worker_ram = {__WORKER_RAM__, __WORKER_RAM_end__};
+  struct pbl_memory_segment worker_ram = {__WORKER_RAM__, __WORKER_RAM_end__};
   memset((char *)worker_ram.start + stack_guard_size, 0,
-         memory_segment_get_size(&worker_ram) - stack_guard_size);
+         pbl_memory_segment_get_size(&worker_ram) - stack_guard_size);
 
-  MemorySegment worker_segment;
-  PBL_ASSERTN(memory_segment_split(&worker_ram, &worker_segment, worker_segment_size));
-  PBL_ASSERTN(memory_segment_split(&worker_segment, nullptr, stack_guard_size));
+  struct pbl_memory_segment worker_segment;
+  PBL_ASSERTN(pbl_memory_segment_split(&worker_ram, &worker_segment, worker_segment_size));
+  PBL_ASSERTN(pbl_memory_segment_split(&worker_segment, nullptr, stack_guard_size));
   // No (accessible) memory segments can be placed between the top of WORKER_RAM
   // and the end of stack. Stacks always grow towards lower memory addresses, so
   // we want a stack overflow to touch the stack guard region before it begins
   // to clobber actual data. And syscalls assume that the stack is always at the
   // top of WORKER_RAM; violating this assumption will result in syscalls
   // sometimes failing when the worker hasn't done anything wrong.
-  void *stack = memory_segment_split(&worker_segment, nullptr, stack_size);
+  void *stack = pbl_memory_segment_split(&worker_segment, nullptr, stack_size);
   PBL_ASSERTN(stack);
   s_worker_stack_top = (char *)stack + stack_size;
   s_worker_task_context.load_start = worker_segment.start;
@@ -311,7 +310,7 @@ void worker_manager_close_current_worker(bool gracefully) {
 
   light_reset_user_controlled_by_task(PebbleTask_Worker);
   vibe_pattern_clear_for_owner(VibePatternOwner_Worker);
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_SPEAKER
   speaker_service_stop_for_task(PebbleTask_Worker);
 #endif
 
@@ -415,7 +414,7 @@ PBL_SYSCALL(AppInstallId, sys_worker_manager_get_current_worker_id) {
   return worker_manager_get_current_worker_id();
 }
 
-#if defined(CONFIG_SHELL) && !defined(CONFIG_RECOVERY_FW)
+#if defined(CONFIG_SHELL) && defined(CONFIG_APP_INSTALL)
 static int prv_cmd_worker_kill(const struct pbl_shell *sh, size_t argc, char **argv) {
   process_manager_put_kill_process_event(PebbleTask_Worker, true /*graceful*/);
   return 0;

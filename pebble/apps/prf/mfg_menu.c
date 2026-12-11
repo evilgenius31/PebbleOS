@@ -5,7 +5,6 @@
 #include <string.h>
 
 #include <pbl/kernel/reboot.h>
-#include <pbl/services/bluetooth/pairability.h>
 #include <pbl/util/size.h>
 
 #include <applib/app.h>
@@ -22,9 +21,10 @@
 #include <kernel/event_loop.h>
 #include <mfg/mfg_info.h>
 #include <mfg/mfg_serials.h>
+#include <pebble/boot/bootbit.h>
+#include <pebble/services/bluetooth/pairability.h>
 #include <process_management/app_manager.h>
 #include <process_state/app_state/app_state.h>
-#include <system/bootbits.h>
 
 // "XXXXXX - 100%"
 #define DEVICE_INFO_SUBTITLE_SIZE (MFG_SERIAL_NUMBER_SIZE + 8)
@@ -78,14 +78,14 @@ static void prv_select_shutdown(int index, void *context) {
   (void)pbl_power_cut();
 }
 
-#ifdef CONFIG_MFG
+#ifndef CONFIG_FIRMWARE_AREA_RECOVERY
 static void prv_load_prf_confirmed(ClickRecognizerRef recognizer, void *context) {
   ConfirmationDialog *confirmation_dialog = (ConfirmationDialog *)context;
   confirmation_dialog_pop(confirmation_dialog);
 
   bool confirmed = (click_recognizer_get_button_id(recognizer) == BUTTON_ID_UP);
   if (confirmed) {
-    boot_bit_set(BOOT_BIT_FORCE_PRF);
+    (void)bootbit_set(BOOTBIT_FORCE_PRF);
     pbl_reboot();
   }
 }
@@ -138,7 +138,7 @@ static size_t prv_create_menu_items(SimpleMenuItem **out_menu_items) {
     {.title = "BLE Advertising", .callback = prv_select_ble_adv},
     {.title = "Shutdown", .callback = prv_select_shutdown},
     {.title = "Reset", .callback = prv_select_reset},
-#ifdef CONFIG_MFG
+#ifndef CONFIG_FIRMWARE_AREA_RECOVERY
     {.title = "Load PRF", .callback = prv_select_load_prf},
 #endif
     {.title = "Utilities", .callback = prv_select_utilities},
@@ -148,7 +148,7 @@ static size_t prv_create_menu_items(SimpleMenuItem **out_menu_items) {
   *out_menu_items = app_malloc(sizeof(s_menu_items));
   memcpy(*out_menu_items, s_menu_items, sizeof(s_menu_items));
 
-  size_t num_items = ARRAY_LENGTH(s_menu_items);
+  size_t num_items = PBL_ARRAY_SIZE(s_menu_items);
 
   return num_items;
 }

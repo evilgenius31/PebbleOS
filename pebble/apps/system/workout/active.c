@@ -15,35 +15,25 @@
 #include <applib/ui/animation_interpolate.h>
 #include <applib/ui/ui.h>
 #include <applib/ui/window_manager.h>
-#include <apps/system/timeline/text_node.h>
 #ifdef CONFIG_TOUCH
 #include <applib/touch_service.h>
 #endif
 #include <stdio.h>
+#include <string.h>
 
 #include <pbl/i18n/i18n.h>
-#include <pbl/logging/logging.h>
-#include <pbl/services/activity/activity_private.h>
-#include <pbl/services/activity/health_util.h>
-#include <pbl/services/activity/hr_util.h>
-#include <pbl/services/activity/workout_service.h>
-#include <pbl/services/clock.h>
+#include <pbl/kernel/types.h>
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
 #include <pbl/util/testing.h>
 #include <pbl/util/trig.h>
-#include <pbl/util/units.h>
 
+#include <pebble/services/activity/activity_private.h>
+#include <pebble/services/activity/hr_util.h>
+#include <pebble/services/activity/workout_service.h>
+#include <pebble/services/clock.h>
 #include <resource/resource_ids.auto.h>
-
-#define TEXT_COLOR       (GColorBlack)
-#define TEXT_ALIGNMENT   (PBL_IF_RECT_ELSE(GTextAlignmentLeft, GTextAlignmentRight))
-#define BACKGROUND_COLOR PBL_IF_COLOR_ELSE(GColorYellow, GColorWhite)
-
-typedef enum WorkoutLayout {
-  WorkoutLayout_Dashboard,
-  WorkoutLayout_TwoStaticAndScrollable,
-} WorkoutLayout;
+#include <syscall/syscall.h>
 
 typedef struct WorkoutActiveWindow {
   Window window;
@@ -53,18 +43,14 @@ typedef struct WorkoutActiveWindow {
   AppTimer *long_press_timer;
 #endif
   ActionBarLayer action_bar;
-  StatusBarLayer status_layer;
   Layer base_layer;
-  Layer top_metric_layer;
-  Layer middle_metric_layer;
-  Layer scrollable_metric_layer;
 
-  ButtonId pause_button;
+  uint8_t pause_presses;
+  uint32_t last_pause_press_ms;
 
   WorkoutController *workout_controller;
   void *workout_data;
 
-  WorkoutLayout layout;
   ActivitySessionType activity_type;
   bool has_hrm;
   bool finished;
@@ -83,52 +69,24 @@ typedef struct WorkoutActiveWindow {
   Animation *confetti_animation;
   AnimationProgress confetti_progress;
 
-  WorkoutMetricType top_metric;
-  WorkoutMetricType middle_metric;
-
   int num_scrollable_metrics;
   int current_scrollable_metric;
-  WorkoutMetricType scrollable_metrics[WorkoutMetricTypeCount];
 
-  GBitmap *heart_icon;
   GBitmap *activity_icon;
-  GBitmap *hr_measuring_icon;
 
   GBitmap *action_bar_start;
-  GBitmap *action_bar_pause;
   GBitmap *action_bar_stop;
-  GBitmap *action_bar_next;
   GBitmap *action_bar_confirm;
   GBitmap *action_bar_cancel;
 
   AppTimer *update_timer;
-  AppTimer *hr_measuring_timer;
-
-  int cur_hr_measuring_width_idx;
 } WorkoutActiveWindow;
 
 static void prv_click_config_provider(void *context);
 PBL_T_STATIC void prv_finish_workout(WorkoutActiveWindow *active_window);
 
-static const int s_hr_measuring_widths[] = {36, 0, 24, 28, 32};
-
-static void prv_draw_heart_node_callback(GContext *ctx, const GRect *box,
-                                         const GTextNodeDrawConfig *config, bool render,
-                                         GSize *size_out, void *user_data);
-
-static void prv_draw_hr_measuring_node_callback(GContext *ctx, const GRect *box,
-                                                const GTextNodeDrawConfig *config, bool render,
-                                                GSize *size_out, void *user_data);
-
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //! Helpers
-
-static void prv_add_scrollable_metrics(WorkoutActiveWindow *active_window,
-                                       int num_scrollable_metrics, WorkoutMetricType *metrics) {
-  for (int i = 0; i < num_scrollable_metrics; i++) {
-    active_window->scrollable_metrics[active_window->num_scrollable_metrics++] = metrics[i];
-  }
-}
 
 static const char *prv_get_label_for_hr_metric(int bpm) {
   switch (hr_util_get_hr_zone(bpm)) {
@@ -147,292 +105,23 @@ static const char *prv_get_label_for_hr_metric(int bpm) {
   }
 }
 
-static const char *prv_get_label_for_metric(WorkoutMetricType metric_type,
-                                            WorkoutActiveWindow *active_window) {
-  switch (metric_type) {
-    case WorkoutMetricType_Hr: {
-      int bpm = active_window->workout_controller->get_metric_value(WorkoutMetricType_Hr,
-                                                                    active_window->workout_data);
-      return prv_get_label_for_hr_metric(bpm);
-    }
-    case WorkoutMetricType_Custom:
-      /// Custom Label from Sports App
-      return active_window->workout_controller->get_custom_metric_label_string();
-    case WorkoutMetricType_Duration:
-      /// Duration Label
-      return pbl_i18n_noop("DURATION");
-    case WorkoutMetricType_AvgPace:
-#if PBL_RECT
-      /// Average Pace Label
-      return pbl_i18n_noop("AVG PACE");
-#else
-      /// Average Pace Label with units
-      return active_window->workout_controller->get_distance_string(
-          pbl_i18n_noop("AVG PACE (/MI)"), pbl_i18n_noop("AVG PACE (/KM)"));
-#endif
-    case WorkoutMetricType_Pace:
-#if PBL_RECT
-      /// Pace Label
-      return pbl_i18n_noop("PACE");
-#else
-      /// Pace Label with units
-      return active_window->workout_controller->get_distance_string(pbl_i18n_noop("PACE (/MI)"),
-                                                                    pbl_i18n_noop("PACE (/KM)"));
-#endif
-    case WorkoutMetricType_Speed:
-#if PBL_RECT
-      /// Speed Label
-      return pbl_i18n_noop("SPEED");
-#else
-      /// Speed Label with units
-      return active_window->workout_controller->get_distance_string(pbl_i18n_noop("SPEED (MPH)"),
-                                                                    pbl_i18n_noop("SPEED (KM/H)"));
-#endif
-    case WorkoutMetricType_Distance:
-#if PBL_RECT
-      /// Distance Label
-      return pbl_i18n_noop("DISTANCE");
-#else
-      /// Distance Label with units
-      return active_window->workout_controller->get_distance_string(pbl_i18n_noop("DISTANCE (MI)"),
-                                                                    pbl_i18n_noop("DISTANCE (KM)"));
-#endif
-    case WorkoutMetricType_Steps:
-      /// Steps Label
-      return pbl_i18n_noop("STEPS");
-    default:
-      return "";
-  }
-}
-
-static GColor prv_get_bg_color_for_metric(WorkoutMetricType metric_type,
-                                          WorkoutActiveWindow *active_window, bool is_scrollable) {
-#if PBL_BW
-  return GColorWhite;
-#else
-  if (metric_type == WorkoutMetricType_Hr) {
-    switch (hr_util_get_hr_zone(active_window->workout_controller->get_metric_value(
-        metric_type, active_window->workout_data))) {
-      case HRZone_Zone0:
-        return GColorWhite;
-      case HRZone_Zone1:
-        return GColorMelon;
-      case HRZone_Zone2:
-        return GColorChromeYellow;
-      case HRZone_Zone3:
-        return GColorOrange;
-      default:
-        return BACKGROUND_COLOR;
-    }
-  } else {
-    return is_scrollable ? GColorPastelYellow : BACKGROUND_COLOR;
-  }
-#endif
-}
-
-static GFont prv_get_number_font(void) {
-#if PBL_DISPLAY_HEIGHT >= 200
-  return fonts_get_system_font(FONT_KEY_LECO_42_NUMBERS);
-#else
-  return fonts_get_system_font(FONT_KEY_LECO_26_BOLD_NUMBERS_AM_PM);
-#endif
-}
-
-//! Font for durations that include hours ("HH:MM:SS"). On a narrow rectangular
-//! display the regular reduced number font (LECO_42) is too wide for 8 chars and
-//! the seconds get clipped, so use a narrower font there.
-static GFont prv_get_duration_font(void) {
-#if PBL_DISPLAY_HEIGHT >= 200 && PBL_RECT
-  return fonts_get_system_font(FONT_KEY_LECO_36_BOLD_NUMBERS);
-#else
-  return prv_get_number_font();
-#endif
-}
-
-static GTextNode *prv_create_text_node(WorkoutActiveWindow *active_window,
-                                       WorkoutMetricType metric_type, void *i18n_owner) {
-  GTextNodeHorizontal *horiz_container = graphics_text_node_create_horizontal(MAX_TEXT_NODES);
-  GTextNodeContainer *container = &horiz_container->container;
-  horiz_container->horizontal_alignment = TEXT_ALIGNMENT;
-
-  const GFont number_font = prv_get_number_font();
-  const GFont units_font = fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD);
-
-  const int units_offset_y = fonts_get_font_height(number_font) - fonts_get_font_height(units_font);
-
-  switch (metric_type) {
-    case WorkoutMetricType_Hr: {
-      GPoint heart_node_offset = GPoint(2, 0);
-      GTextNodeCustom *heart_node;
-      if (active_window->workout_controller->get_metric_value(metric_type,
-                                                              active_window->workout_data) > 0) {
-        const size_t buffer_size = sizeof("000");
-        GTextNodeText *number_text_node =
-            health_util_create_text_node(buffer_size, number_font, TEXT_COLOR, container);
-        active_window->workout_controller->metric_to_string(
-            metric_type, (char *)number_text_node->text, buffer_size, i18n_owner,
-            active_window->workout_data);
-        heart_node_offset.y += fonts_get_font_cap_offset(number_font);
-        heart_node = graphics_text_node_create_custom(prv_draw_heart_node_callback, active_window);
-      } else {
-        // if metric value is 0, we draw another icon that needs different offset
-        heart_node_offset.x += 2;
-        heart_node_offset.y += 7;
-        heart_node =
-            graphics_text_node_create_custom(prv_draw_hr_measuring_node_callback, active_window);
-      }
-      heart_node->node.offset = heart_node_offset;
-      graphics_text_node_container_add_child(container, &heart_node->node);
-      break;
-    }
-    case WorkoutMetricType_Steps: {
-      const size_t buffer_size = sizeof("000000");
-      GTextNodeText *number_text_node =
-          health_util_create_text_node(buffer_size, number_font, TEXT_COLOR, container);
-      active_window->workout_controller->metric_to_string(
-          metric_type, (char *)number_text_node->text, buffer_size, i18n_owner,
-          active_window->workout_data);
-      break;
-    }
-    case WorkoutMetricType_Distance: {
-      GTextNodeText *number_text_node = health_util_create_text_node(
-          HEALTH_WHOLE_AND_DECIMAL_LENGTH, number_font, TEXT_COLOR, container);
-      active_window->workout_controller->metric_to_string(
-          metric_type, (char *)number_text_node->text, HEALTH_WHOLE_AND_DECIMAL_LENGTH, i18n_owner,
-          active_window->workout_data);
-
-#if PBL_RECT
-      /// MI/KM units string
-      const char *units_string = active_window->workout_controller->get_distance_string(
-          pbl_i18n_noop("MI"), pbl_i18n_noop("KM"));
-      GTextNodeText *units_text_node = health_util_create_text_node_with_text(
-          pbl_i18n_get(units_string, i18n_owner), units_font, TEXT_COLOR, container);
-      units_text_node->node.offset.y = units_offset_y;
-#endif
-      break;
-    }
-    case WorkoutMetricType_Custom: {
-      const size_t buffer_size = 20;
-      GTextNodeText *number_text_node =
-          health_util_create_text_node(buffer_size, number_font, TEXT_COLOR, container);
-      number_text_node->overflow = GTextOverflowModeTrailingEllipsis;
-      active_window->workout_controller->metric_to_string(
-          metric_type, (char *)number_text_node->text, buffer_size, i18n_owner,
-          active_window->workout_data);
-      if (strlen(number_text_node->text) > 5) {
-        number_text_node->font = prv_get_number_font();
-      }
-      break;
-    }
-    case WorkoutMetricType_Duration: {
-      const size_t buffer_size = sizeof("00:00:00");
-      GTextNodeText *number_text_node =
-          health_util_create_text_node(buffer_size, number_font, TEXT_COLOR, container);
-      active_window->workout_controller->metric_to_string(
-          metric_type, (char *)number_text_node->text, buffer_size, i18n_owner,
-          active_window->workout_data);
-
-      if (strlen(number_text_node->text) > 5) {
-        // text is long (includes hours) so use a font that fits the seconds
-        number_text_node->font = prv_get_duration_font();
-      }
-      break;
-    }
-    case WorkoutMetricType_Pace:
-    case WorkoutMetricType_AvgPace: {
-      if (active_window->workout_controller->get_metric_value(
-              metric_type, active_window->workout_data) >= PBL_SEC_PER_HOUR) {
-        GTextNodeText *text_node =
-            health_util_create_text_node_with_text(EM_DASH, units_font, TEXT_COLOR, container);
-        text_node->node.offset.x += 1;
-        text_node->node.offset.y = units_offset_y;
-      } else {
-        const size_t buffer_size = sizeof("00:00:00");
-        GTextNodeText *number_text_node =
-            health_util_create_text_node(buffer_size, number_font, TEXT_COLOR, container);
-        active_window->workout_controller->metric_to_string(
-            metric_type, (char *)number_text_node->text, buffer_size, i18n_owner,
-            active_window->workout_data);
-
-#if PBL_RECT
-        GTextNodeText *divider_text_node =
-            health_util_create_text_node_with_text("/", units_font, TEXT_COLOR, container);
-        divider_text_node->node.offset.y = units_offset_y;
-
-        /// MI/KM units string
-        const char *units_string = active_window->workout_controller->get_distance_string(
-            pbl_i18n_noop("MI"), pbl_i18n_noop("KM"));
-        GTextNodeText *units_text_node = health_util_create_text_node_with_text(
-            pbl_i18n_get(units_string, i18n_owner), units_font, TEXT_COLOR, container);
-        units_text_node->node.offset.y = units_offset_y;
-#endif
-      }
-      break;
-    }
-    case WorkoutMetricType_Speed: {
-      const size_t buffer_size = sizeof("00:00:00");
-      GTextNodeText *number_text_node =
-          health_util_create_text_node(buffer_size, number_font, TEXT_COLOR, container);
-      active_window->workout_controller->metric_to_string(
-          metric_type, (char *)number_text_node->text, buffer_size, i18n_owner,
-          active_window->workout_data);
-
-#if PBL_RECT
-      /// MI/KM units string
-      const char *units_string = active_window->workout_controller->get_distance_string(
-          pbl_i18n_noop("MPH"), pbl_i18n_noop("KM/H"));
-      GTextNodeText *units_text_node = health_util_create_text_node_with_text(
-          pbl_i18n_get(units_string, i18n_owner), units_font, TEXT_COLOR, container);
-      units_text_node->node.offset.y = units_offset_y;
-#endif
-      break;
-    }
-    // don't have default here so when we have a new type, we don't forget to add it here
-    // Dashboard only
-    case WorkoutMetricType_AvgSpeed:
-    case WorkoutMetricType_AvgCadence:
-    case WorkoutMetricType_ActiveCalories:
-    case WorkoutMetricType_AvgHr:
-    case WorkoutMetricType_HrZone0Time:
-    case WorkoutMetricType_HrZone1Time:
-    case WorkoutMetricType_HrZone2Time:
-    case WorkoutMetricType_HrZone3Time:
-    case WorkoutMetricType_None:
-    case WorkoutMetricTypeCount:
-      break;
-  }
-
-  return &container->node;
-}
-
 static void prv_set_action_bar_icons(WorkoutActiveWindow *active_window) {
-  if (active_window->layout == WorkoutLayout_Dashboard) {
-    ActionBarLayer *bar = &active_window->action_bar;
-    const bool show = !active_window->finished && active_window->workout_controller->is_paused();
-    if (show) {
-      action_bar_layer_set_icon(bar, BUTTON_ID_SELECT,
-                                active_window->confirming_finish ? active_window->action_bar_confirm
-                                                                 : active_window->action_bar_start);
-      action_bar_layer_set_icon(bar, BUTTON_ID_DOWN,
-                                active_window->confirming_finish ? active_window->action_bar_cancel
-                                                                 : active_window->action_bar_stop);
-      if (!bar->window) {
-        action_bar_layer_add_to_window(bar, &active_window->window);
-      }
-    } else if (bar->window) {
-      action_bar_layer_remove_from_window(bar);
-      window_set_click_config_provider_with_context(&active_window->window,
-                                                    prv_click_config_provider, active_window);
+  ActionBarLayer *bar = &active_window->action_bar;
+  const bool show = !active_window->finished && active_window->workout_controller->is_paused();
+  if (show) {
+    action_bar_layer_set_icon(bar, BUTTON_ID_SELECT,
+                              active_window->confirming_finish ? active_window->action_bar_confirm
+                                                               : active_window->action_bar_start);
+    action_bar_layer_set_icon(bar, BUTTON_ID_DOWN,
+                              active_window->confirming_finish ? active_window->action_bar_cancel
+                                                               : active_window->action_bar_stop);
+    if (!bar->window) {
+      action_bar_layer_add_to_window(bar, &active_window->window);
     }
-    return;
-  }
-  ActionBarLayer *action_bar = &active_window->action_bar;
-  action_bar_layer_set_icon(action_bar, active_window->pause_button,
-                            active_window->workout_controller->is_paused()
-                                ? active_window->action_bar_start
-                                : active_window->action_bar_pause);
-  if (active_window->num_scrollable_metrics > 1) {
-    action_bar_layer_set_icon(action_bar, BUTTON_ID_DOWN, active_window->action_bar_next);
+  } else if (bar->window) {
+    action_bar_layer_remove_from_window(bar);
+    window_set_click_config_provider_with_context(&active_window->window, prv_click_config_provider,
+                                                  active_window);
   }
 }
 
@@ -450,8 +139,7 @@ static void prv_update_ui(WorkoutActiveWindow *active_window) {
 }
 
 static bool prv_is_heart_page(WorkoutActiveWindow *window) {
-  return window->layout == WorkoutLayout_Dashboard && window->has_hrm &&
-         window->current_scrollable_metric == window->num_scrollable_metrics - 1;
+  return window->has_hrm && window->current_scrollable_metric == window->num_scrollable_metrics - 1;
 }
 
 PBL_T_STATIC void prv_record_hr_sample(WorkoutActiveWindow *window) {
@@ -542,8 +230,8 @@ static void prv_grow_bars(WorkoutActiveWindow *window) {
 static int prv_bar_progress(WorkoutActiveWindow *window, int index) {
   const int delay = index * ANIMATION_NORMALIZED_MAX / 8;
   const int span = ANIMATION_NORMALIZED_MAX - 3 * ANIMATION_NORMALIZED_MAX / 8;
-  return CLIP((int64_t)(window->bars_progress - delay) * ANIMATION_NORMALIZED_MAX / span, 0,
-              ANIMATION_NORMALIZED_MAX);
+  return PBL_CLAMP((int64_t)(window->bars_progress - delay) * ANIMATION_NORMALIZED_MAX / span, 0,
+                   ANIMATION_NORMALIZED_MAX);
 }
 
 #if PBL_COLOR
@@ -642,24 +330,6 @@ static void prv_page_changed(WorkoutActiveWindow *window) {
   prv_grow_bars(window);
 }
 
-static void prv_hr_measuring_timer_callback(void *data) {
-  WorkoutActiveWindow *active_window = data;
-
-  active_window->cur_hr_measuring_width_idx =
-      (active_window->cur_hr_measuring_width_idx + 1) % ARRAY_LENGTH(s_hr_measuring_widths);
-
-  prv_update_ui(active_window);
-
-  if (active_window->workout_controller->get_metric_value(WorkoutMetricType_Hr,
-                                                          active_window->workout_data) == 0) {
-    int timeout_ms = (active_window->cur_hr_measuring_width_idx == 0) ? 800 : 200;
-    active_window->hr_measuring_timer =
-        app_timer_register(timeout_ms, prv_hr_measuring_timer_callback, active_window);
-  } else {
-    active_window->hr_measuring_timer = nullptr;
-  }
-}
-
 PBL_T_STATIC void prv_update_timer_callback(void *data) {
   WorkoutActiveWindow *active_window = data;
   if (active_window->finished) {
@@ -677,196 +347,11 @@ PBL_T_STATIC void prv_update_timer_callback(void *data) {
   prv_record_hr_sample(active_window);
   prv_update_ui(active_window);
   active_window->update_timer = app_timer_register(1000, prv_update_timer_callback, active_window);
-  if (active_window->layout == WorkoutLayout_Dashboard) {
-    prv_beat(active_window);
-  }
-
-  const int bpm = active_window->workout_controller->get_metric_value(WorkoutMetricType_Hr,
-                                                                      active_window->workout_data);
-  if (active_window->layout != WorkoutLayout_Dashboard && bpm == 0 &&
-      !active_window->hr_measuring_timer) {
-    active_window->cur_hr_measuring_width_idx = 0;
-    prv_hr_measuring_timer_callback(active_window);
-  }
+  prv_beat(active_window);
 }
 
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //! Drawing
-
-static void prv_draw_heart_icon(GContext *ctx, GBitmap *icon, const GRect *rect, bool render,
-                                GSize *size_out) {
-  if (render) {
-    graphics_context_set_compositing_mode(ctx, GCompOpSet);
-    graphics_draw_bitmap_in_rect(ctx, icon, rect);
-  }
-  if (size_out) {
-    *size_out = rect->size;
-  }
-}
-
-static void prv_draw_heart_node_callback(GContext *ctx, const GRect *box,
-                                         const GTextNodeDrawConfig *config, bool render,
-                                         GSize *size_out, void *user_data) {
-  WorkoutActiveWindow *active_window = user_data;
-  GRect bounds = gbitmap_get_bounds(active_window->heart_icon);
-  bounds.origin = box->origin;
-  prv_draw_heart_icon(ctx, active_window->heart_icon, &bounds, render, size_out);
-}
-
-static void prv_draw_hr_measuring_node_callback(GContext *ctx, const GRect *box,
-                                                const GTextNodeDrawConfig *config, bool render,
-                                                GSize *size_out, void *user_data) {
-  WorkoutActiveWindow *active_window = user_data;
-  GRect bounds = gbitmap_get_bounds(active_window->hr_measuring_icon);
-  bounds.origin = box->origin;
-  bounds.size.w = s_hr_measuring_widths[active_window->cur_hr_measuring_width_idx];
-  prv_draw_heart_icon(ctx, active_window->hr_measuring_icon, &bounds, render, size_out);
-}
-
-static void prv_render_separator(GContext *ctx, Layer *layer) {
-  graphics_context_set_stroke_color(ctx, GColorBlack);
-  graphics_draw_horizontal_line_dotted(ctx, GPoint(0, layer->bounds.size.h - 1),
-                                       layer->bounds.size.w);
-}
-
-static void prv_render_bg_color(GContext *ctx, GRect *bounds, GColor color) {
-  graphics_context_set_fill_color(ctx, color);
-  graphics_fill_rect(ctx, bounds);
-}
-
-static void prv_render_metric_label(GContext *ctx, GRect *box, WorkoutMetricType metric_type,
-                                    WorkoutActiveWindow *active_window, void *i18n_owner) {
-  GRect label_box = *box;
-  GTextOverflowMode overflow_mode = GTextOverflowModeWordWrap;
-  if (metric_type == WorkoutMetricType_Custom) {
-    // I seriously have no idea why the height is hardcoded to 40 and overflow is set to word
-    // wrap when there's a note that says the height is being set to 40 to avoid wrapping. Also,
-    // with a font size of 18, I don't know how it wouldn't wrap. This fixes the inconsistent
-    // magic number problem for the WorkoutMetricType_Custom only
-    label_box.size.h = 20;
-    overflow_mode = GTextOverflowModeTrailingEllipsis;
-  }
-
-  graphics_context_set_text_color(ctx, TEXT_COLOR);
-  graphics_draw_text(ctx,
-                     pbl_i18n_get(prv_get_label_for_metric(metric_type, active_window), i18n_owner),
-                     fonts_get_system_font(FONT_KEY_GOTHIC_18_BOLD), label_box, overflow_mode,
-                     TEXT_ALIGNMENT, nullptr);
-}
-
-static void prv_render_hr_zones(GContext *ctx, GRect *box, WorkoutActiveWindow *active_window) {
-  graphics_context_set_stroke_color(ctx, GColorBlack);
-  graphics_context_set_fill_color(ctx, GColorBlack);
-
-  GRect zone_rect = *box;
-  zone_rect.origin.x += PBL_IF_RECT_ELSE(1, 69);
-  // add some padding after the label
-  zone_rect.origin.y += 10;
-  // size of a zone rect
-  zone_rect.size = GSize(20, 8);
-
-  const int zone_padding = 2;
-
-  for (HRZone i = HRZone_Zone1; i < HRZoneCount; i++) {
-    if (i <= hr_util_get_hr_zone(active_window->workout_controller->get_metric_value(
-                 WorkoutMetricType_Hr, active_window->workout_data))) {
-      graphics_fill_rect(ctx, &zone_rect);
-    } else {
-      // drawing it twice to draw a 2px border
-      GRect inner_rect = grect_inset(zone_rect, GEdgeInsets(1));
-      graphics_draw_rect(ctx, &zone_rect);
-      graphics_draw_rect(ctx, &inner_rect);
-    }
-    // increment x to draw more zones
-    zone_rect.origin.x += zone_rect.size.w + zone_padding;
-  }
-}
-
-static void prv_render_metric(GContext *ctx, WorkoutMetricType metric_type, Layer *layer,
-                              GColor bg_color, bool draw_hr_zones) {
-  WorkoutActiveWindow *active_window = window_get_user_data(layer_get_window(layer));
-
-  prv_render_bg_color(ctx, &layer->bounds, bg_color);
-
-  const int16_t rl_margin = PBL_IF_RECT_ELSE(5, 23);
-
-  GRect rect = grect_inset(layer->bounds, GEdgeInsets(0, rl_margin));
-  rect.origin.y = (&active_window->scrollable_metric_layer == layer) ? PBL_IF_RECT_ELSE(-2, 0)
-                                                                     : PBL_IF_RECT_ELSE(-4, -2);
-
-  // set the rect height so we don't wrap text to the next line
-  rect.size.h = 40;
-
-#if PBL_ROUND
-  if (draw_hr_zones) {
-    // padding between text and zones is less on round
-    rect.origin.y -= 10;
-  }
-  rect.origin.x -= 24;
-#endif
-
-  prv_render_metric_label(ctx, &rect, metric_type, active_window, layer);
-
-  // update rect y for the label height
-  rect.origin.y += 15;
-
-  if (draw_hr_zones) {
-    prv_render_hr_zones(ctx, &rect, active_window);
-    // update rect y for the zones height
-    rect.origin.y += PBL_IF_RECT_ELSE(18, 15);
-  }
-
-  // adjust rect for drawing the text node
-  rect.origin.x -= PBL_IF_RECT_ELSE(1, 46);
-  rect.size.w += (rl_margin * 2);
-
-  GTextNode *text_node = prv_create_text_node(active_window, metric_type, layer);
-  graphics_text_node_draw(text_node, ctx, &rect, nullptr, nullptr);
-  graphics_text_node_destroy(text_node);
-}
-
-static void prv_static_layer_update_proc(struct Layer *layer, GContext *ctx) {
-  WorkoutActiveWindow *active_window = window_get_user_data(layer_get_window(layer));
-
-  WorkoutMetricType metric_type = WorkoutMetricType_None;
-  if (layer == &active_window->top_metric_layer) {
-    metric_type = active_window->top_metric;
-  } else if (layer == &active_window->middle_metric_layer) {
-    metric_type = active_window->middle_metric;
-  }
-
-  GColor bg_color = prv_get_bg_color_for_metric(metric_type, active_window, false);
-
-  HRZone hr_zone = hr_util_get_hr_zone(active_window->workout_controller->get_metric_value(
-      metric_type, active_window->workout_data));
-  const bool draw_zones = (metric_type == WorkoutMetricType_Hr) && hr_zone > HRZone_Zone0;
-
-  prv_render_metric(ctx, metric_type, layer, bg_color, draw_zones);
-
-  if (layer == &active_window->top_metric_layer) {
-    status_bar_layer_set_colors(&active_window->status_layer, bg_color, GColorBlack);
-  }
-
-  if (layer == &active_window->middle_metric_layer) {
-    prv_render_separator(ctx, layer);
-  }
-}
-
-static void prv_scrollable_layer_update_proc(struct Layer *layer, GContext *ctx) {
-  WorkoutActiveWindow *active_window = window_get_user_data(layer_get_window(layer));
-
-  if (!active_window->num_scrollable_metrics) {
-    return;
-  }
-
-  WorkoutMetricType metric_type =
-      active_window->scrollable_metrics[active_window->current_scrollable_metric];
-
-  GColor bg_color = prv_get_bg_color_for_metric(metric_type, active_window, true);
-
-  const bool draw_hr_zones = false;
-  prv_render_metric(ctx, metric_type, layer, bg_color, draw_hr_zones);
-}
 
 static void prv_dashboard_text(GContext *ctx, const char *text, const char *font_key, GRect box,
                                GColor color) {
@@ -889,7 +374,7 @@ static GRect prv_dashboard_value(GContext *ctx, WorkoutActiveWindow *active_wind
     FONT_KEY_LECO_42_NUMBERS, FONT_KEY_LECO_32_BOLD_NUMBERS, FONT_KEY_LECO_26_BOLD_NUMBERS_AM_PM,
     FONT_KEY_LECO_20_BOLD_NUMBERS, FONT_KEY_GOTHIC_18_BOLD
   };
-  for (size_t i = 0; text_size.w > box.size.w && i < ARRAY_LENGTH(fallbacks); i++) {
+  for (size_t i = 0; text_size.w > box.size.w && i < PBL_ARRAY_SIZE(fallbacks); i++) {
     if (fonts_get_font_height(fonts_get_system_font(fallbacks[i])) >= preferred_height) {
       continue;
     }
@@ -961,7 +446,7 @@ static GRect prv_row_box(GSize size, int avail, int inset, int y, int h) {
 #if PBL_ROUND
   const int r = size.w / 2;
   const int dy = y + h / 2 - size.h / 2;
-  w = MIN(w, 2 * integer_sqrt(MAX(0, r * r - dy * dy)) - 16);
+  w = PBL_MIN(w, 2 * integer_sqrt(PBL_MAX(0, r * r - dy * dy)) - 16);
 #endif
   return GRect((avail - w) / 2, y, w, h);
 }
@@ -1028,7 +513,7 @@ static int prv_zone_position(int bpm) {
   }
   for (int i = 0; i < 4; i++) {
     if (bpm < bounds[i + 1]) {
-      return (i * 1000 + 1000 * (bpm - bounds[i]) / MAX(1, bounds[i + 1] - bounds[i])) / 4;
+      return (i * 1000 + 1000 * (bpm - bounds[i]) / PBL_MAX(1, bounds[i + 1] - bounds[i])) / 4;
     }
   }
   return 1000;
@@ -1037,7 +522,7 @@ static int prv_zone_position(int bpm) {
 static void prv_dashboard_heart_icon(GContext *ctx, WorkoutActiveWindow *window, GRect box,
                                      GColor color) {
   if (window->beat) {
-    box = grect_inset(box, GEdgeInsets(-MAX(2, box.size.w / 8)));
+    box = grect_inset(box, GEdgeInsets(-PBL_MAX(2, box.size.w / 8)));
   }
   workout_fill_heart(ctx, box, color);
 }
@@ -1139,8 +624,8 @@ static void prv_draw_hr_band(GContext *ctx, WorkoutActiveWindow *window, GSize s
   graphics_context_set_fill_color(ctx, GColorBlack);
   for (int i = 0; i < 4; i++) {
     const int grown = segment_w * prv_bar_progress(window, i) / ANIMATION_NORMALIZED_MAX;
-    GRect segment =
-        GRect(scale.origin.x + i * (segment_w + 3), scale.origin.y, MAX(1, grown), scale.size.h);
+    GRect segment = GRect(scale.origin.x + i * (segment_w + 3), scale.origin.y, PBL_MAX(1, grown),
+                          scale.size.h);
     if (bpm > 0 && i == (int)zone) {
       graphics_fill_rect(ctx, &segment);
     } else {
@@ -1156,7 +641,7 @@ static void prv_draw_hr_band(GContext *ctx, WorkoutActiveWindow *window, GSize s
       {marker_x + r, marker_y - r},
       {marker_x, marker_y}
     };
-    GPath path = {.num_points = ARRAY_LENGTH(points), .points = points};
+    GPath path = {.num_points = PBL_ARRAY_SIZE(points), .points = points};
     gpath_draw_filled(ctx, &path);
   }
 }
@@ -1251,7 +736,7 @@ static void prv_draw_zones(GContext *ctx, WorkoutActiveWindow *window, GSize siz
   for (int i = 0; i < HRZoneCount; i++) {
     times[i] = window->workout_controller->get_metric_value(WorkoutMetricType_HrZone0Time + i,
                                                             window->workout_data);
-    longest = MAX(longest, times[i]);
+    longest = PBL_MAX(longest, times[i]);
   }
   const int bpm = prv_dashboard_bpm(window);
   const int current = window->finished || bpm <= 0 ? -1 : (int)hr_util_get_hr_zone(bpm);
@@ -1287,7 +772,7 @@ static void prv_draw_zones(GContext *ctx, WorkoutActiveWindow *window, GSize siz
 #else
     graphics_fill_rect(ctx, &track);
 #endif
-    const int length = times[zone] ? MAX(2, bar_w * times[zone] / longest) : 0;
+    const int length = times[zone] ? PBL_MAX(2, bar_w * times[zone] / longest) : 0;
     const int grown = length * prv_bar_progress(window, i) / ANIMATION_NORMALIZED_MAX;
     if (grown > 0) {
       graphics_context_set_fill_color(ctx, color);
@@ -1307,8 +792,8 @@ static void prv_draw_zones(GContext *ctx, WorkoutActiveWindow *window, GSize siz
 #define PAGE_INDICATOR_X(size) ((size).h >= 200 ? 7 : 4)
 
 static int32_t prv_gauge_angle(int thousandths) {
-  return DEG_TO_TRIGANGLE(-GAUGE_SPAN_DEG / 2) +
-         DEG_TO_TRIGANGLE(GAUGE_SPAN_DEG) / 1000 * thousandths;
+  return PBL_DEG_TO_TRIGANGLE(-GAUGE_SPAN_DEG / 2) +
+         PBL_DEG_TO_TRIGANGLE(GAUGE_SPAN_DEG) / 1000 * thousandths;
 }
 
 // Bezel gauge split into the four zones, with a pointer at the heart rate.
@@ -1319,8 +804,9 @@ static void prv_draw_gauge_ring(GContext *ctx, WorkoutActiveWindow *window, GRec
       prv_gauge_angle(1000 * prv_bar_progress(window, 0) / ANIMATION_NORMALIZED_MAX);
   for (int i = 0; i < 4; i++) {
     const bool active = bpm > 0 && i == (int)zone;
-    const int32_t start = prv_gauge_angle(i * 250) + DEG_TO_TRIGANGLE(2);
-    const int32_t end = MIN(prv_gauge_angle((i + 1) * 250) - DEG_TO_TRIGANGLE(2), sweep_end);
+    const int32_t start = prv_gauge_angle(i * 250) + PBL_DEG_TO_TRIGANGLE(2);
+    const int32_t end =
+        PBL_MIN(prv_gauge_angle((i + 1) * 250) - PBL_DEG_TO_TRIGANGLE(2), sweep_end);
     if (end <= start) {
       continue;
     }
@@ -1364,7 +850,7 @@ static void prv_draw_hr_chart(GContext *ctx, WorkoutActiveWindow *window, GRect 
   prv_draw_rule(ctx, GPoint(left, (top + bottom) / 2), GPoint(right, (top + bottom) / 2));
   prv_draw_rule(ctx, GPoint(left, bottom), GPoint(right, bottom));
 
-  const int column_w = MAX(1, (right - left) / WORKOUT_HR_HISTORY_SECONDS);
+  const int column_w = PBL_MAX(1, (right - left) / WORKOUT_HR_HISTORY_SECONDS);
   for (unsigned i = 0; window->hr_history && i < window->hr_history->count; i++) {
     const WorkoutHrSample *sample = workout_hr_history_get(window->hr_history, i);
     const int age = elapsed - sample->elapsed_s;
@@ -1373,7 +859,7 @@ static void prv_draw_hr_chart(GContext *ctx, WorkoutActiveWindow *window, GRect 
     }
     const int x = right - (age + 1) * (right - left) / WORKOUT_HR_HISTORY_SECONDS;
     const int full = 4 + (sample->bpm - minimum) * (bottom - top - 4) / (maximum - minimum);
-    const int height = MAX(1, full * progress / ANIMATION_NORMALIZED_MAX);
+    const int height = PBL_MAX(1, full * progress / ANIMATION_NORMALIZED_MAX);
     graphics_context_set_fill_color(ctx, prv_zone_color(hr_util_get_hr_zone(sample->bpm), false));
     graphics_fill_rect(ctx, &GRect(x, bottom - height, column_w, height));
   }
@@ -1408,8 +894,8 @@ static void prv_draw_gauge(GContext *ctx, WorkoutActiveWindow *window, GSize siz
     prv_draw_hr_chart(ctx, window, box, window->hr_plot_progress);
     return;
   }
-  const int diameter =
-      PBL_IF_ROUND_ELSE(size.w - 8, MIN(w - 2 * (PAGE_INDICATOR_X(size) + 8), size.h - top - 4));
+  const int diameter = PBL_IF_ROUND_ELSE(
+      size.w - 8, PBL_MIN(w - 2 * (PAGE_INDICATOR_X(size) + 8), size.h - top - 4));
   const GRect ring = GRect((w - diameter) / 2, PBL_IF_ROUND_ELSE(4, top + 4), diameter, diameter);
   const GPoint center = grect_center_point(&ring);
   const int bpm = prv_dashboard_bpm(window);
@@ -1489,7 +975,7 @@ static void prv_draw_confetti(GContext *ctx, WorkoutActiveWindow *window, GSize 
     const int y =
         top + (vy * t + gravity * t / ANIMATION_NORMALIZED_MAX * t / 2) / ANIMATION_NORMALIZED_MAX;
     const bool tall = ((i + t / 4096) & 1) != 0;
-    graphics_context_set_fill_color(ctx, colors[i % ARRAY_LENGTH(colors)]);
+    graphics_context_set_fill_color(ctx, colors[i % PBL_ARRAY_SIZE(colors)]);
     graphics_fill_rect(ctx, &GRect(x, y, tall ? 3 : 6, tall ? 6 : 3));
   }
 #endif
@@ -1587,6 +1073,37 @@ static void prv_handle_pause_button(WorkoutActiveWindow *active_window) {
   prv_update_ui(active_window);
 }
 
+// Pausing takes two presses this close together, so a stray press, e.g. with gloves on, does
+// nothing. Resuming takes one.
+#define PAUSE_PRESSES           2
+#define PAUSE_PRESS_INTERVAL_MS 1000
+
+static uint32_t prv_now_ms(void) {
+  return (uint32_t)((sys_get_ticks() * 1000 + PBL_TICK_HZ / 2) / PBL_TICK_HZ);
+}
+
+static void prv_reset_pause_presses(WorkoutActiveWindow *active_window) {
+  active_window->pause_presses = 0;
+}
+
+static void prv_pause_button_pressed(WorkoutActiveWindow *active_window) {
+  if (active_window->workout_controller->is_paused()) {
+    prv_reset_pause_presses(active_window);
+    prv_handle_pause_button(active_window);
+    return;
+  }
+  const uint32_t now = prv_now_ms();
+  if (now - active_window->last_pause_press_ms > PAUSE_PRESS_INTERVAL_MS) {
+    prv_reset_pause_presses(active_window);
+  }
+  active_window->last_pause_press_ms = now;
+  if (++active_window->pause_presses < PAUSE_PRESSES) {
+    return;
+  }
+  prv_reset_pause_presses(active_window);
+  prv_handle_pause_button(active_window);
+}
+
 static void prv_previous_page(WorkoutActiveWindow *window) {
   prv_set_hr_plot(window, false, false);
   if (window->num_scrollable_metrics > 0) {
@@ -1600,16 +1117,13 @@ static void prv_previous_page(WorkoutActiveWindow *window) {
 
 PBL_T_STATIC void prv_up_click_handler(ClickRecognizerRef recognizer, void *context) {
   WorkoutActiveWindow *window = context;
-  if (window->layout == WorkoutLayout_Dashboard) {
-    if (window->finished || !window->workout_controller->is_paused()) {
-      if (prv_is_heart_page(window) && window->hr_plot_visible) {
-        prv_set_hr_plot(window, false, true);
-      } else {
-        prv_previous_page(window);
-      }
+  prv_reset_pause_presses(window);
+  if (window->finished || !window->workout_controller->is_paused()) {
+    if (prv_is_heart_page(window) && window->hr_plot_visible) {
+      prv_set_hr_plot(window, false, true);
+    } else {
+      prv_previous_page(window);
     }
-  } else if (window->pause_button == BUTTON_ID_UP) {
-    prv_handle_pause_button(window);
   }
 }
 
@@ -1620,20 +1134,18 @@ PBL_T_STATIC void prv_select_click_handler(ClickRecognizerRef recognizer, void *
     app_window_stack_remove(&window->window, false);
     return;
   }
-  if (window->layout == WorkoutLayout_Dashboard) {
-    if (window->confirming_finish) {
-      prv_finish_workout(window);
-      prv_update_ui(window);
-    } else {
-      prv_handle_pause_button(window);
-    }
-  } else if (window->pause_button == BUTTON_ID_SELECT) {
-    prv_handle_pause_button(window);
+  if (window->confirming_finish) {
+    prv_reset_pause_presses(window);
+    prv_finish_workout(window);
+    prv_update_ui(window);
+  } else {
+    prv_pause_button_pressed(window);
   }
 }
 
 static void prv_back_click_handler(ClickRecognizerRef recognizer, void *context) {
   WorkoutActiveWindow *window = context;
+  prv_reset_pause_presses(window);
   if (window->confirming_finish) {
     window->confirming_finish = false;
     prv_update_ui(window);
@@ -1641,14 +1153,6 @@ static void prv_back_click_handler(ClickRecognizerRef recognizer, void *context)
     prv_select_click_handler(recognizer, context);
   } else {
     app_window_stack_pop(true);
-  }
-}
-
-static void prv_set_pause_button(WorkoutActiveWindow *active_window) {
-  if (active_window->num_scrollable_metrics > 1) {
-    active_window->pause_button = BUTTON_ID_UP;
-  } else {
-    active_window->pause_button = BUTTON_ID_SELECT;
   }
 }
 
@@ -1664,8 +1168,8 @@ PBL_T_STATIC void prv_cycle_scrollable_metrics(WorkoutActiveWindow *active_windo
 
 PBL_T_STATIC void prv_down_click_handler(ClickRecognizerRef recognizer, void *context) {
   WorkoutActiveWindow *active_window = context;
-  if (active_window->layout == WorkoutLayout_Dashboard && !active_window->finished &&
-      active_window->workout_controller->is_paused()) {
+  prv_reset_pause_presses(active_window);
+  if (!active_window->finished && active_window->workout_controller->is_paused()) {
     active_window->confirming_finish = !active_window->confirming_finish;
     prv_update_ui(active_window);
     return;
@@ -1679,11 +1183,8 @@ PBL_T_STATIC void prv_down_click_handler(ClickRecognizerRef recognizer, void *co
 }
 
 static void prv_click_config_provider(void *context) {
-  WorkoutActiveWindow *window = context;
-  if (window->layout == WorkoutLayout_Dashboard) {
-    window_set_click_context(BUTTON_ID_BACK, context);
-    window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click_handler);
-  }
+  window_set_click_context(BUTTON_ID_BACK, context);
+  window_single_click_subscribe(BUTTON_ID_BACK, prv_back_click_handler);
   window_set_click_context(BUTTON_ID_UP, context);
   window_set_click_context(BUTTON_ID_SELECT, context);
   window_set_click_context(BUTTON_ID_DOWN, context);
@@ -1723,8 +1224,8 @@ static void prv_touch_handler(const TouchEvent *event, void *context) {
     return;
   }
   if (event->type == TouchEvent_PositionUpdate) {
-    if (ABS(event->x - active_window->touch_start.x) > 20 ||
-        ABS(event->y - active_window->touch_start.y) > 20) {
+    if (PBL_ABS(event->x - active_window->touch_start.x) > 20 ||
+        PBL_ABS(event->y - active_window->touch_start.y) > 20) {
       prv_cancel_long_press(active_window);
     }
     return;
@@ -1737,7 +1238,7 @@ static void prv_touch_handler(const TouchEvent *event, void *context) {
   const int dx = event->x - active_window->touch_start.x;
   const int dy = event->y - active_window->touch_start.y;
   const bool paused = !active_window->finished && active_window->workout_controller->is_paused();
-  if (ABS(dy) > 20 && ABS(dy) > ABS(dx)) {
+  if (PBL_ABS(dy) > 20 && PBL_ABS(dy) > PBL_ABS(dx)) {
     if (!paused) {
       if (dy > 0) {
         prv_up_click_handler(nullptr, active_window);
@@ -1745,7 +1246,7 @@ static void prv_touch_handler(const TouchEvent *event, void *context) {
         prv_down_click_handler(nullptr, active_window);
       }
     }
-  } else if (ABS(dx) > 20 && ABS(dx) > ABS(dy)) {
+  } else if (PBL_ABS(dx) > 20 && PBL_ABS(dx) > PBL_ABS(dy)) {
     if (!paused) {
       if (dx > 0) {
         prv_previous_page(active_window);
@@ -1754,7 +1255,7 @@ static void prv_touch_handler(const TouchEvent *event, void *context) {
         prv_update_ui(active_window);
       }
     }
-  } else if (ABS(dx) <= 20 && ABS(dy) <= 20 && paused) {
+  } else if (PBL_ABS(dx) <= 20 && PBL_ABS(dy) <= 20 && paused) {
     // Pausing is button only; taps just reach the sidebar actions.
     const int h = active_window->window.layer.bounds.size.h;
     const int w = active_window->window.layer.bounds.size.w;
@@ -1773,18 +1274,14 @@ static void prv_touch_handler(const TouchEvent *event, void *context) {
 
 static void prv_window_appear_handler(Window *window) {
   WorkoutActiveWindow *active_window = window_get_user_data(window);
-  if (active_window->layout == WorkoutLayout_Dashboard) {
-    active_window->touch_active = false;
-    touch_service_subscribe(prv_touch_handler, active_window);
-  }
+  active_window->touch_active = false;
+  touch_service_subscribe(prv_touch_handler, active_window);
 }
 
 static void prv_window_disappear_handler(Window *window) {
   WorkoutActiveWindow *active_window = window_get_user_data(window);
-  if (active_window->layout == WorkoutLayout_Dashboard) {
-    touch_service_unsubscribe();
-    prv_cancel_long_press(active_window);
-  }
+  touch_service_unsubscribe();
+  prv_cancel_long_press(active_window);
 }
 #endif
 
@@ -1800,23 +1297,12 @@ static void prv_window_unload_handler(Window *window) {
 #endif
     app_free(active_window->hr_history);
     app_timer_cancel(active_window->update_timer);
-    app_timer_cancel(active_window->hr_measuring_timer);
     gbitmap_destroy(active_window->action_bar_start);
-    gbitmap_destroy(active_window->action_bar_pause);
     gbitmap_destroy(active_window->action_bar_stop);
-    gbitmap_destroy(active_window->action_bar_next);
     gbitmap_destroy(active_window->action_bar_confirm);
     gbitmap_destroy(active_window->action_bar_cancel);
-    gbitmap_destroy(active_window->heart_icon);
     gbitmap_destroy(active_window->activity_icon);
-    gbitmap_destroy(active_window->hr_measuring_icon);
     action_bar_layer_deinit(&active_window->action_bar);
-    if (active_window->layout != WorkoutLayout_Dashboard) {
-      status_bar_layer_deinit(&active_window->status_layer);
-    }
-    layer_deinit(&active_window->top_metric_layer);
-    layer_deinit(&active_window->middle_metric_layer);
-    layer_deinit(&active_window->scrollable_metric_layer);
     layer_deinit(&active_window->base_layer);
     window_deinit(&active_window->window);
     pbl_i18n_free_all(active_window);
@@ -1834,8 +1320,7 @@ static void prv_create_window_common(WorkoutActiveWindow *active_window, void *w
   Window *window = &active_window->window;
   window_init(window, WINDOW_NAME("Workout Active Info"));
   window_set_user_data(window, active_window);
-  window_set_background_color(
-      window, active_window->layout == WorkoutLayout_Dashboard ? GColorBlack : BACKGROUND_COLOR);
+  window_set_background_color(window, GColorBlack);
   window_set_window_handlers(window, &(WindowHandlers){
                                        .unload = prv_window_unload_handler,
 #ifdef CONFIG_TOUCH
@@ -1844,96 +1329,28 @@ static void prv_create_window_common(WorkoutActiveWindow *active_window, void *w
 #endif
                                      });
 
-  GRect base_layer_bounds = window->layer.bounds;
-#if PBL_RECT
-  if (active_window->layout != WorkoutLayout_Dashboard) {
-    base_layer_bounds = action_bar_layer_preferred_inset_bounds(base_layer_bounds);
-  }
-#endif
-
-  base_layer_bounds.origin.y =
-      active_window->layout == WorkoutLayout_Dashboard ? 0 : STATUS_BAR_LAYER_HEIGHT;
-  layer_init(&active_window->base_layer, &base_layer_bounds);
+  layer_init(&active_window->base_layer, &window->layer.bounds);
   layer_add_child(&window->layer, &active_window->base_layer);
-  base_layer_bounds.origin = GPointZero;
-
-  if (active_window->layout == WorkoutLayout_Dashboard) {
-    layer_set_update_proc(&active_window->base_layer, prv_dashboard_update_proc);
-  } else {
-    // Three metrics. Two static metrics above a scrollable metric
-#if PBL_DISPLAY_HEIGHT >= 200
-    const int layer_height = 68;
-#else
-    const int layer_height = 51;
-#endif
-    GRect top_metric_bounds = base_layer_bounds;
-    top_metric_bounds.size.h = layer_height;
-    layer_init(&active_window->top_metric_layer, &top_metric_bounds);
-    layer_set_update_proc(&active_window->top_metric_layer, prv_static_layer_update_proc);
-    layer_add_child(&active_window->base_layer, &active_window->top_metric_layer);
-
-    GRect middle_metric_bounds = top_metric_bounds;
-    middle_metric_bounds.origin.y = top_metric_bounds.size.h;
-    middle_metric_bounds.size.h = layer_height - 2;
-    layer_init(&active_window->middle_metric_layer, &middle_metric_bounds);
-    layer_set_update_proc(&active_window->middle_metric_layer, prv_static_layer_update_proc);
-    layer_add_child(&active_window->base_layer, &active_window->middle_metric_layer);
-
-    GRect scrollable_metric_bounds = middle_metric_bounds;
-    scrollable_metric_bounds.origin.y = top_metric_bounds.size.h + middle_metric_bounds.size.h;
-    scrollable_metric_bounds.size.h = layer_height + 10;
-    layer_init(&active_window->scrollable_metric_layer, &scrollable_metric_bounds);
-    layer_set_update_proc(&active_window->scrollable_metric_layer,
-                          prv_scrollable_layer_update_proc);
-    layer_add_child(&active_window->base_layer, &active_window->scrollable_metric_layer);
-  }
+  layer_set_update_proc(&active_window->base_layer, prv_dashboard_update_proc);
 
   ActionBarLayer *action_bar = &active_window->action_bar;
   action_bar_layer_init(action_bar);
   action_bar_layer_set_context(action_bar, active_window);
   action_bar_layer_set_click_config_provider(action_bar, prv_click_config_provider);
-  if (active_window->layout == WorkoutLayout_Dashboard) {
-    action_bar_layer_set_background_color(action_bar,
-                                          workout_action_bar_color(active_window->activity_type));
-    window_set_click_config_provider_with_context(window, prv_click_config_provider, active_window);
-  } else {
-    StatusBarLayer *status_layer = &active_window->status_layer;
-    status_bar_layer_init(status_layer);
-    status_bar_layer_set_colors(status_layer, GColorClear, GColorBlack);
-    layer_add_child(&window->layer, status_bar_layer_get_layer(status_layer));
-#if PBL_RECT
-    GRect status_layer_bounds = action_bar_layer_preferred_inset_bounds(window->layer.bounds);
-    layer_set_frame(&status_layer->layer, &status_layer_bounds);
-#endif
-    action_bar_layer_add_to_window(action_bar, window);
-  }
+  action_bar_layer_set_background_color(action_bar,
+                                        workout_action_bar_color(active_window->activity_type));
+  window_set_click_config_provider_with_context(window, prv_click_config_provider, active_window);
 
-  if (active_window->layout == WorkoutLayout_Dashboard) {
-    active_window->heart_icon = gbitmap_create_with_resource(RESOURCE_ID_WORKOUT_APP_HEART);
-    active_window->activity_icon = gbitmap_create_with_resource(
-        active_window->activity_type == ActivitySessionType_Run ? RESOURCE_ID_WORKOUT_APP_RUN_TINY
-        : active_window->activity_type == ActivitySessionType_Walk
-            ? RESOURCE_ID_WORKOUT_APP_WALK_TINY
-            : RESOURCE_ID_WORKOUT_APP_HEART);
-    active_window->action_bar_start =
-        gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_START);
-    active_window->action_bar_stop = gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_STOP);
-    active_window->action_bar_confirm =
-        gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_CHECK);
-    active_window->action_bar_cancel = gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_X);
-  } else {
-    active_window->heart_icon = gbitmap_create_with_resource(RESOURCE_ID_WORKOUT_APP_HEART);
-    active_window->hr_measuring_icon =
-        gbitmap_create_with_resource(RESOURCE_ID_WORKOUT_APP_MEASURING_HR);
-    active_window->action_bar_start =
-        gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_START);
-    active_window->action_bar_pause =
-        gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_PAUSE);
-    active_window->action_bar_next =
-        gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_TOGGLE);
-  }
+  active_window->activity_icon = gbitmap_create_with_resource(
+      active_window->activity_type == ActivitySessionType_Run    ? RESOURCE_ID_WORKOUT_APP_RUN_TINY
+      : active_window->activity_type == ActivitySessionType_Walk ? RESOURCE_ID_WORKOUT_APP_WALK_TINY
+                                                                 : RESOURCE_ID_WORKOUT_APP_HEART);
+  active_window->action_bar_start = gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_START);
+  active_window->action_bar_stop = gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_STOP);
+  active_window->action_bar_confirm =
+      gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_CHECK);
+  active_window->action_bar_cancel = gbitmap_create_with_resource(RESOURCE_ID_ACTION_BAR_ICON_X);
 
-  prv_set_pause_button(active_window);
   prv_set_action_bar_icons(active_window);
 
   active_window->update_timer = app_timer_register(1000, prv_update_timer_callback, active_window);
@@ -1942,30 +1359,6 @@ static void prv_create_window_common(WorkoutActiveWindow *active_window, void *w
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //! Public API
 
-WorkoutActiveWindow *workout_active_create_triple_layout(WorkoutMetricType top_metric,
-                                                         WorkoutMetricType middle_metric,
-                                                         int num_scrollable_metrics,
-                                                         WorkoutMetricType *scrollable_metrics,
-                                                         void *workout_data,
-                                                         WorkoutController *workout_controller) {
-  if (top_metric == WorkoutMetricType_None || middle_metric == WorkoutMetricType_None ||
-      (num_scrollable_metrics != 0 && !scrollable_metrics)) {
-    PBL_LOG_ERR("Invalid argument(s)");
-    return nullptr;
-  }
-
-  WorkoutActiveWindow *active_window = app_zalloc_check(sizeof(WorkoutActiveWindow));
-  active_window->layout = WorkoutLayout_TwoStaticAndScrollable;
-
-  active_window->top_metric = top_metric;
-  active_window->middle_metric = middle_metric;
-  prv_add_scrollable_metrics(active_window, num_scrollable_metrics, scrollable_metrics);
-
-  prv_create_window_common(active_window, workout_data, workout_controller);
-
-  return active_window;
-}
-
 WorkoutActiveWindow *workout_active_create_for_activity_type(
     ActivitySessionType type, void *workout_data, WorkoutController *workout_controller) {
   if (type != ActivitySessionType_Open && type != ActivitySessionType_Walk &&
@@ -1973,7 +1366,6 @@ WorkoutActiveWindow *workout_active_create_for_activity_type(
     return nullptr;
   }
   WorkoutActiveWindow *active_window = app_zalloc_check(sizeof(WorkoutActiveWindow));
-  active_window->layout = WorkoutLayout_Dashboard;
   active_window->activity_type = type;
   active_window->has_hrm = activity_is_hrm_present() && activity_prefs_heart_rate_is_enabled();
   active_window->num_scrollable_metrics =
@@ -1988,20 +1380,5 @@ WorkoutActiveWindow *workout_active_create_for_activity_type(
 }
 
 void workout_active_window_push(WorkoutActiveWindow *active_window) {
-  app_window_stack_push(&active_window->window, active_window->layout != WorkoutLayout_Dashboard);
-}
-
-void workout_active_update_scrollable_metrics(WorkoutActiveWindow *active_window,
-                                              int num_scrollable_metrics,
-                                              WorkoutMetricType *scrollable_metrics) {
-  active_window->num_scrollable_metrics = 0;
-  prv_add_scrollable_metrics(active_window, num_scrollable_metrics, scrollable_metrics);
-
-  prv_set_pause_button(active_window);
-
-  if (active_window->current_scrollable_metric >= active_window->num_scrollable_metrics) {
-    active_window->current_scrollable_metric = 0;
-  }
-
-  prv_update_ui(active_window);
+  app_window_stack_push(&active_window->window, false);
 }

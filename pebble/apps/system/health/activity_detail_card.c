@@ -8,9 +8,9 @@
 #include <stdio.h>
 
 #include <pbl/i18n/i18n.h>
-#include <pbl/services/activity/health_util.h>
 
 #include <applib/app_malloc.h>
+#include <pebble/services/activity/health_util.h>
 
 typedef struct HealthActivityDetailCard {
   int32_t daily_avg;
@@ -57,8 +57,7 @@ static void prv_set_distance(char *buffer, size_t buffer_size, int32_t current_d
 static void prv_set_avg(char *buffer, size_t buffer_size, int32_t daily_avg, void *i18n_owner) {
   int pos = 0;
 
-  pos += snprintf(buffer, buffer_size, PBL_IF_ROUND_ELSE("%s\n", "%s"),
-                  pbl_i18n_get("30 DAY AVG", i18n_owner));
+  pos += snprintf(buffer, buffer_size, "%s", pbl_i18n_get("30 DAY AVG", i18n_owner));
 
   if (daily_avg > 0) {
     snprintf(buffer + pos, buffer_size - pos, " %" PRId32, daily_avg);
@@ -118,6 +117,7 @@ Window *health_activity_detail_card_create(HealthData *health_data) {
     .bg_color = PBL_IF_COLOR_ELSE(GColorBlack, GColorWhite),
     .num_zones = card_data->num_zones,
     .zones = card_data->zones,
+    .show_week_chart = true,
     .data = card_data,
   };
 
@@ -134,9 +134,7 @@ void health_activity_detail_card_destroy(Window *window) {
   for (int i = 0; i < card_data->num_subtitles; i++) {
     app_free(card_data->subtitles[i].label);
   }
-  for (int i = 0; i < card_data->num_zones; i++) {
-    app_free(card_data->zones[i].label);
-  }
+  health_detail_card_free_zones(card_data->zones, card_data->num_zones);
   pbl_i18n_free_all(card_data);
   app_free(card_data);
   health_detail_card_destroy(card);

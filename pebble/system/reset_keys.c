@@ -1,14 +1,14 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#ifndef CONFIG_MFG
+#ifdef CONFIG_RESET_KEYS
 
 #include <pbl/input/input.h>
 #include <pbl/kernel/irq.h>
 #include <pbl/kernel/reboot.h>
 #include <pbl/kernel/timer.h>
 
-#include <system/bootbits.h>
+#include <pebble/boot/bootbit.h>
 #include <system/reboot_reason.h>
 
 // Must stay well below the PMIC's back button reset, ~8-11 s, so that a user trying to reset
@@ -31,7 +31,7 @@ static void prv_held(struct pbl_timer *timer) {
   // Up held as well forces PRF.
   const bool force_prf = (s_held & KEY_UP) != 0U;
   if (force_prf) {
-    boot_bit_set(BOOT_BIT_FORCE_PRF);
+    (void)bootbit_set(BOOTBIT_FORCE_PRF);
   }
 
   RebootReason reason = {

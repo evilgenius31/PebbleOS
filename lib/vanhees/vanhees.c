@@ -13,7 +13,7 @@
 #define VH_EPOCH_SAMPLES   (VH_EPOCH_SEC * PBL_VANHEES_SAMPLE_HZ)
 #define VH_EPOCHS_PER_MIN  (60 / VH_EPOCH_SEC)
 #define VH_NUM_AXES        3
-#define VH_ANGLE_THRESHOLD DEG_TO_TRIGANGLE(PBL_VANHEES_ANGLE_THRESHOLD_DEG)
+#define VH_ANGLE_THRESHOLD PBL_DEG_TO_TRIGANGLE(PBL_VANHEES_ANGLE_THRESHOLD_DEG)
 
 // A bout covering the scored minute needs this many epochs without posture change
 #define VH_BOUT_EPOCHS (PBL_VANHEES_TIME_THRESHOLD_M * VH_EPOCHS_PER_MIN)
@@ -98,7 +98,7 @@ static int32_t prv_epoch_angle(struct pbl_vanhees *state) {
 static void prv_finish_epoch(struct pbl_vanhees *state) {
   const int32_t angle = prv_epoch_angle(state);
   const bool changed =
-      state->have_prev_angle && (ABS(angle - state->prev_angle) > VH_ANGLE_THRESHOLD);
+      state->have_prev_angle && (PBL_ABS(angle - state->prev_angle) > VH_ANGLE_THRESHOLD);
 
   prv_set_changed(state, state->num_epochs, changed);
   state->num_epochs++;

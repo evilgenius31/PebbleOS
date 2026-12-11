@@ -5,14 +5,14 @@
 
 #include <pbl/devicetree.h>
 #include <pbl/drivers/i2c.h>
-#include <pbl/drivers/led.h>
 #include <pbl/drivers/led/aw2016.h>
+#include <pbl/drivers/led/driver.h>
 #include <pbl/kernel/delay.h>
 #include <pbl/logging/logging.h>
 #include <pbl/util/misc.h>
 #include <pbl/util/size.h>
 
-PBL_LOG_MODULE_DEFINE(driver_led_aw2016, CONFIG_DRIVER_LED_LOG_LEVEL);
+PBL_LOG_MODULE_DECLARE(driver_led, CONFIG_DRIVER_LED_LOG_LEVEL);
 
 #define AW2016_REG_RSTR         0x00U
 #define AW2016_REG_RSTR_CHIP_ID 0x09U
@@ -50,11 +50,11 @@ PBL_LOG_MODULE_DEFINE(driver_led_aw2016, CONFIG_DRIVER_LED_LOG_LEVEL);
 // Not in datasheet: measured empirically
 #define AW2016_STARTUP_MS 1U
 
-static const struct pbl_aw2016 *prv_get(const struct pbl_led *led) {
-  return container_of(led, const struct pbl_aw2016, led);
+static const struct pbl_led_aw2016 *prv_get(const struct pbl_led *led) {
+  return PBL_CONTAINER_OF(led, const struct pbl_led_aw2016, led);
 }
 
-static int prv_read_register(const struct pbl_aw2016 *dev, uint8_t reg, uint8_t *val) {
+static int prv_read_register(const struct pbl_led_aw2016 *dev, uint8_t reg, uint8_t *val) {
   int ret;
 
   ret = pbl_i2c_reg_read_byte(&dev->i2c, reg, val);
@@ -62,7 +62,7 @@ static int prv_read_register(const struct pbl_aw2016 *dev, uint8_t reg, uint8_t 
   return ret;
 }
 
-static int prv_write_register(const struct pbl_aw2016 *dev, uint8_t reg, uint8_t val) {
+static int prv_write_register(const struct pbl_led_aw2016 *dev, uint8_t reg, uint8_t val) {
   int ret;
 
   ret = pbl_i2c_reg_write_byte(&dev->i2c, reg, val);
@@ -73,7 +73,7 @@ static int prv_write_register(const struct pbl_aw2016 *dev, uint8_t reg, uint8_t
   return ret;
 }
 
-static int prv_write_registers(const struct pbl_aw2016 *dev, const uint8_t (*regs)[2],
+static int prv_write_registers(const struct pbl_led_aw2016 *dev, const uint8_t (*regs)[2],
                                size_t count) {
   int ret;
 
@@ -106,7 +106,7 @@ static void prv_color_regs(uint8_t regs[3][2], uint32_t rgb_color, uint8_t brigh
   regs[2][1] = (rgb_color & 0xFFU) * brightness / PBL_LED_BRIGHTNESS_MAX;
 }
 
-static int prv_enable(const struct pbl_aw2016 *dev) {
+static int prv_enable(const struct pbl_led_aw2016 *dev) {
   int ret;
 
   ret = prv_write_register(dev, s_config[0][0], s_config[0][1]);
@@ -117,19 +117,20 @@ static int prv_enable(const struct pbl_aw2016 *dev) {
   // Only GCR1 is writable until the oscillator runs, and writes are still acknowledged
   pbl_sleep_ms(AW2016_STARTUP_MS);
 
-  return prv_write_registers(dev, &s_config[1], ARRAY_LENGTH(s_config) - 1U);
+  return prv_write_registers(dev, &s_config[1], PBL_ARRAY_SIZE(s_config) - 1U);
 }
 
-static int prv_write_color(const struct pbl_aw2016 *dev, uint32_t rgb_color, uint8_t brightness) {
+static int prv_write_color(const struct pbl_led_aw2016 *dev, uint32_t rgb_color,
+                           uint8_t brightness) {
   uint8_t regs[3][2];
 
   prv_color_regs(regs, rgb_color, brightness);
 
-  return prv_write_registers(dev, regs, ARRAY_LENGTH(regs));
+  return prv_write_registers(dev, regs, PBL_ARRAY_SIZE(regs));
 }
 
 // Tells a chip that lost its configuration apart from a fault downstream of it
-static void prv_verify_registers(const struct pbl_aw2016 *dev, const uint8_t (*regs)[2],
+static void prv_verify_registers(const struct pbl_led_aw2016 *dev, const uint8_t (*regs)[2],
                                  size_t count) {
   for (size_t i = 0; i < count; i++) {
     uint8_t val = 0U;
@@ -144,17 +145,17 @@ static void prv_verify_registers(const struct pbl_aw2016 *dev, const uint8_t (*r
   }
 }
 
-static void prv_verify(const struct pbl_aw2016 *dev, uint32_t rgb_color, uint8_t brightness) {
+static void prv_verify(const struct pbl_led_aw2016 *dev, uint32_t rgb_color, uint8_t brightness) {
   uint8_t regs[3][2];
 
   prv_color_regs(regs, rgb_color, brightness);
 
-  prv_verify_registers(dev, s_config, ARRAY_LENGTH(s_config));
-  prv_verify_registers(dev, regs, ARRAY_LENGTH(regs));
+  prv_verify_registers(dev, s_config, PBL_ARRAY_SIZE(s_config));
+  prv_verify_registers(dev, regs, PBL_ARRAY_SIZE(regs));
 }
 
-int pbl_aw2016_init(const struct pbl_device *d) {
-  const struct pbl_aw2016 *dev = prv_get(container_of(d, const struct pbl_led, dev));
+int pbl_led_aw2016_init(const struct pbl_device *d) {
+  const struct pbl_led_aw2016 *dev = prv_get(PBL_CONTAINER_OF(d, const struct pbl_led, dev));
   uint8_t id = 0U;
   int ret;
 
@@ -173,7 +174,7 @@ int pbl_aw2016_init(const struct pbl_device *d) {
 }
 
 static int prv_set(const struct pbl_led *led, uint8_t brightness, uint32_t rgb_color) {
-  const struct pbl_aw2016 *dev = prv_get(led);
+  const struct pbl_led_aw2016 *dev = prv_get(led);
   int ret;
 
   if (brightness == 0U) {
@@ -209,7 +210,7 @@ static int prv_refresh(const struct pbl_led *led, uint8_t brightness, uint32_t r
   return prv_set(led, brightness, rgb_color);
 }
 
-const struct pbl_led_ops pbl_aw2016_ops = {
+const struct pbl_led_ops pbl_led_aw2016_ops = {
   .set = prv_set,
   .refresh = prv_refresh,
 };

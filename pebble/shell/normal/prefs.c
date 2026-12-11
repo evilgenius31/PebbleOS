@@ -3,20 +3,23 @@
 
 #include "quick_launch.h"
 
+#include <errno.h>
+
 #include <pbl/drivers/als.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/time.h>
-#include <pbl/services/accel_manager.h>
-#include <pbl/services/hrm/hrm_manager.h>
-#include <pbl/services/language_pack.h>
-#include <pbl/services/light.h>
-#include <pbl/services/touch/touch.h>
-#include <pbl/services/touch/touch_nav_service.h>
+#include <pbl/kernel/work.h>
 #include <pbl/util/units.h>
 
 #include <applib/graphics/gtypes.h>
 #include <apps/system/timeline/timeline.h>
 #include <apps/system/toggle/quiet_time.h>
+#include <pebble/services/accel_manager.h>
+#include <pebble/services/hrm/hrm_manager.h>
+#include <pebble/services/language_pack.h>
+#include <pebble/services/light.h>
+#include <pebble/services/touch/touch.h>
+#include <pebble/services/touch/touch_nav_service.h>
 #include <popups/timeline/peek.h>
 #include <process_management/app_install_manager.h>
 #include <resource/language_pack.h>
@@ -30,24 +33,22 @@
 #include <shell/prefs_private.h>
 #include <shell/system_theme.h>
 #ifdef CONFIG_ORIENTATION_MANAGER
-#include <pbl/services/orientation_manager.h>
+#include <pebble/services/orientation_manager.h>
 #endif
 
 #include <pbl/analytics/analytics.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_insights.h>
-#include <pbl/services/bluetooth/ble_hrm.h>
-#include <pbl/services/stationary.h>
-#include <pbl/services/timeline/peek.h>
 #include <pbl/settings/settings.h>
 #include <pbl/util/size.h>
 #include <pbl/util/uuid.h>
 
 #include <kernel/event_loop.h>
 #include <kernel/events.h>
-#include <system/status_errno.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_insights.h>
+#include <pebble/services/stationary.h>
+#include <pebble/services/timeline/peek.h>
 
 static PBL_MUTEX_DEFINE(s_mutex);
 
@@ -293,6 +294,12 @@ static uint8_t s_activity_prefs_workout_app_opened = 0;
 
 #define PREF_KEY_ACTIVITY_SLEEP_ALGORITHM "activitySleepAlgorithm"
 static uint8_t s_activity_sleep_algorithm = ActivitySleepAlgorithm_VanHees;
+
+#define PREF_KEY_ACTIVITY_INSIGHTS_STYLE "activityInsightsStyle"
+static uint8_t s_activity_insights_style = ActivityInsightsStyle_Standard;
+
+#define PREF_KEY_ACTIVITY_SUMMARY_MINUTE "activitySummaryMinute"
+static uint16_t s_activity_summary_minute = ACTIVITY_DEFAULT_SUMMARY_MINUTE;
 
 #define PREF_KEY_ALARMS_APP_OPENED "alarmsAppOpened"
 static uint8_t s_alarms_app_opened = 0;
@@ -825,6 +832,18 @@ static bool prv_set_s_activity_sleep_algorithm(uint8_t *algorithm) {
   return true;
 }
 
+// Unknown styles, e.g. synced from a newer phone app, are kept and read as the standard one
+static bool prv_set_s_activity_insights_style(uint8_t *style) {
+  s_activity_insights_style = *style;
+  return true;
+}
+
+static bool prv_set_s_activity_summary_minute(uint16_t *minute) {
+  const bool valid = *minute < PBL_MIN_PER_DAY;
+  s_activity_summary_minute = valid ? *minute : ACTIVITY_DEFAULT_SUMMARY_MINUTE;
+  return valid;
+}
+
 static bool prv_set_s_alarms_app_opened(uint8_t *version) {
   s_alarms_app_opened = *version;
   return true;
@@ -849,21 +868,18 @@ static bool prv_set_s_activity_hrm_preferences(ActivityHRMSettings *new_settings
   // for the setting
   s_activity_hrm_preferences = *new_settings;
 
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   hrm_manager_handle_prefs_changed();
-#endif // CONFIG_HRM
-#ifdef CONFIG_SERVICE_BLE_HRM
-  ble_hrm_handle_activity_prefs_heart_rate_is_enabled(new_settings->enabled);
-#endif // CONFIG_SERVICE_BLE_HRM
+#endif // CONFIG_SERVICE_HRM
   return true;
 }
 
 static bool prv_set_s_activity_spo2_preferences(ActivitySpO2Settings *new_settings) {
   s_activity_spo2_preferences = *new_settings;
 
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   hrm_manager_handle_prefs_changed();
-#endif // CONFIG_HRM
+#endif // CONFIG_SERVICE_HRM
   return true;
 }
 
@@ -973,7 +989,7 @@ static bool prv_is_valid_theme_color(GColor color) {
     GColorShockingPinkARGB8,   // Magenta
     GColorBrilliantRoseARGB8,  // Pink
   };
-  for (size_t i = 0; i < ARRAY_LENGTH(valid_colors); i++) {
+  for (size_t i = 0; i < PBL_ARRAY_SIZE(valid_colors); i++) {
     if (color.argb == valid_colors[i]) {
       return true;
     }
@@ -1179,7 +1195,7 @@ static void prv_migrate_activity_spo2_prefs(struct pbl_settings_file *file) {
 static void prv_pref_set(const char *key, const void *value, size_t val_len);
 
 void shell_prefs_init(void) {
-#ifdef CONFIG_QEMU
+#ifdef CONFIG_SOC_QEMU_PEBBLE
   s_backlight_intensity = BACKLIGHT_INTENSITY_MAX; // Blinding
 #else
   // Match the Standard preset so fresh devices report Mode: Standard.
@@ -1214,7 +1230,7 @@ void shell_prefs_init(void) {
 #endif
 
   // Init state for each pref from our backing store
-  uint32_t num_entries = ARRAY_LENGTH(s_prefs_table);
+  uint32_t num_entries = PBL_ARRAY_SIZE(s_prefs_table);
   const PrefsTableEntry *entry = s_prefs_table;
   for (uint32_t i = 0; i < num_entries; i++, entry++) {
     // Keys in the backing store include the null terminator, so we add 1 to key_len
@@ -1303,7 +1319,7 @@ void shell_prefs_init(void) {
 // ------------------------------------------------------------------------------------
 // Find the PrefsTableEntry for the given key
 static const PrefsTableEntry *prv_prefs_entry(const uint8_t *key, size_t key_len) {
-  uint32_t num_entries = ARRAY_LENGTH(s_prefs_table);
+  uint32_t num_entries = PBL_ARRAY_SIZE(s_prefs_table);
   const PrefsTableEntry *entry = s_prefs_table;
   for (uint32_t i = 0; i < num_entries; i++, entry++) {
     if (!strncmp((const char *)key, entry->key, key_len)) {
@@ -1323,22 +1339,21 @@ static bool prv_set_pref_backing(const PrefsTableEntry *entry, const void *value
     return false;
   }
 
-  status_t rv = E_ERROR;
+  int rv = -EIO;
   pbl_mutex_lock(&s_mutex, PBL_FOREVER);
   {
     struct pbl_settings_file file = {};
     if (pbl_settings_open(&file, SHELL_PREFS_FILE_NAME, SHELL_PREFS_FILE_LEN) == 0) {
       // Keys in the backing store include the null terminator, so we add 1 to key_len
-      rv = status_from_errno(
-          pbl_settings_set(&file, entry->key, strlen(entry->key) + 1, value, value_len));
-      if (rv != S_SUCCESS) {
-        PBL_LOG_WRN("Failed to set pref '%s' (%" PRIi32 ")", entry->key, (int32_t)rv);
+      rv = pbl_settings_set(&file, entry->key, strlen(entry->key) + 1, value, value_len);
+      if (rv < 0) {
+        PBL_LOG_WRN("Failed to set pref '%s' (%d)", entry->key, rv);
       }
       pbl_settings_close(&file);
     }
   }
   pbl_mutex_unlock(&s_mutex);
-  return (rv == S_SUCCESS);
+  return (rv == 0);
 }
 
 // ------------------------------------------------------------------------------------
@@ -1433,6 +1448,15 @@ void prefs_private_unlock(void) {
   pbl_mutex_unlock(&s_mutex);
 }
 
+// A preset synced from the phone only stores the preset key; apply its settings
+// like the watch UI does. Deferred so the applied values sync back to the phone.
+static void prv_apply_synced_backlight_preset(void *unused) {
+  const BacklightPreset preset = (BacklightPreset)s_backlight_preset;
+  if (preset < BacklightPreset_Advanced && backlight_get_preset() != preset) {
+    backlight_set_preset(preset);
+  }
+}
+
 // ------------------------------------------------------------------------------------
 // Called from KernelMain when we get a blob DB event. We take this opportunity to update the state
 // of the given pref
@@ -1456,6 +1480,10 @@ void prefs_private_handle_blob_db_event(PebbleBlobDBEvent *event) {
       // If the handler returns false, that means it reset the global back to the default,
       // so we should write the new value to the backing
       prefs_private_write_backing(event->key, event->key_len, entry->value, entry->value_len);
+    }
+
+    if (entry->value == &s_backlight_preset) {
+      pbl_sys_work_call(prv_apply_synced_backlight_preset, nullptr);
     }
 
     // Notify UI that a preference changed so it can refresh
@@ -2194,6 +2222,33 @@ void activity_prefs_set_sleep_algorithm(ActivitySleepAlgorithm algorithm) {
   }
 }
 
+ActivityInsightsStyle activity_prefs_get_insights_style(void) {
+  if (s_activity_insights_style >= ActivityInsightsStyleCount) {
+    return ActivityInsightsStyle_Standard;
+  }
+  return (ActivityInsightsStyle)s_activity_insights_style;
+}
+
+void activity_prefs_set_insights_style(ActivityInsightsStyle style) {
+  if ((style < ActivityInsightsStyleCount) && (s_activity_insights_style != (uint8_t)style)) {
+    uint8_t value = style;
+    prv_pref_set(PREF_KEY_ACTIVITY_INSIGHTS_STYLE, &value, sizeof(value));
+  }
+}
+
+uint16_t activity_prefs_get_activity_summary_minute(void) {
+  if (s_activity_summary_minute >= PBL_MIN_PER_DAY) {
+    return ACTIVITY_DEFAULT_SUMMARY_MINUTE;
+  }
+  return s_activity_summary_minute;
+}
+
+void activity_prefs_set_activity_summary_minute(uint16_t minute) {
+  if ((minute < PBL_MIN_PER_DAY) && (s_activity_summary_minute != minute)) {
+    prv_pref_set(PREF_KEY_ACTIVITY_SUMMARY_MINUTE, &minute, sizeof(minute));
+  }
+}
+
 void activity_prefs_tracking_set_enabled(bool enable) {
   s_activity_preferences.tracking_enabled = enable;
   prv_activity_pref_set();
@@ -2263,7 +2318,7 @@ bool activity_prefs_heart_rate_is_enabled(void) {
   return s_activity_hrm_preferences.enabled;
 }
 
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
 HRMonitoringInterval activity_prefs_get_hrm_measurement_interval(void) {
   uint8_t interval = s_activity_hrm_preferences.measurement_interval;
   if (interval >= HRMonitoringIntervalCount) {
@@ -2449,7 +2504,7 @@ void shell_prefs_set_menu_scroll_vibe_behavior(MenuScrollVibeBehavior behavior) 
 static void prv_collect_settings(void) {
   PBL_ANALYTICS_SET_UNSIGNED(settings_health_tracking_enabled,
                              activity_prefs_tracking_is_enabled());
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
   PBL_ANALYTICS_SET_UNSIGNED(settings_health_hrm_enabled, activity_prefs_heart_rate_is_enabled());
   PBL_ANALYTICS_SET_UNSIGNED(settings_health_hrm_measurement_interval,
                              activity_prefs_get_hrm_measurement_interval());

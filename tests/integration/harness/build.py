@@ -8,6 +8,9 @@ import shutil
 
 from harness.errors import HarnessError
 
+# The application tests are for unless they name another
+FIRMWARE = "pebble"
+
 _TOPDIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
 
 
@@ -77,6 +80,18 @@ class Build:
         return _TOPDIR
 
     @property
+    def application(self):
+        """The application the build is of, as its directory in the source
+        tree: ``pebble`` for the firmware, or e.g. a sample's."""
+        home = self.cache.get("CMAKE_HOME_DIRECTORY")
+        if not home:
+            return FIRMWARE
+        # Both are paths of the host that configured, which may be another
+        cmake_dir = self.cache.get("PebbleOS_DIR")
+        topdir = os.path.dirname(cmake_dir) if cmake_dir else self.topdir
+        return os.path.relpath(home, topdir).replace(os.sep, "/")
+
+    @property
     def board_target(self):
         """The board as configured, e.g. ``obelix@pvt``."""
         return self.cache.get("BOARD", "")
@@ -92,7 +107,7 @@ class Build:
 
     @property
     def emulated(self):
-        return bool(self.config.get("CONFIG_QEMU"))
+        return bool(self.config.get("CONFIG_SOC_QEMU_PEBBLE"))
 
     @property
     def native(self):

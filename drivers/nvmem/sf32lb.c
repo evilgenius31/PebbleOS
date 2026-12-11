@@ -13,6 +13,7 @@
 #include <pbl/util/bits.h>
 #include <pbl/util/math.h>
 #include <pbl/util/misc.h>
+#include <pbl/util/units.h>
 
 #include <hardware/sf32lb52_efusec.h>
 #include <hardware/sf32lb52_pmuc.h>
@@ -28,7 +29,7 @@
 #define VOUT_SETTLE_US 20U
 
 static const struct pbl_nvmem_sf32lb *prv_efuse(const struct pbl_nvmem *nvmem) {
-  return container_of(nvmem, const struct pbl_nvmem_sf32lb, nvmem);
+  return PBL_CONTAINER_OF(nvmem, const struct pbl_nvmem_sf32lb, nvmem);
 }
 
 static int prv_set_timing(const struct pbl_nvmem_sf32lb *efuse) {
@@ -47,7 +48,7 @@ static int prv_set_timing(const struct pbl_nvmem_sf32lb *efuse) {
     return -ERANGE;
   }
 
-  thrck = (uint32_t)(((uint64_t)RD_STROBE_NS * pclk_hz) / 1000000000U) + 1U;
+  thrck = (uint32_t)(((uint64_t)RD_STROBE_NS * pclk_hz) / PBL_NSEC_PER_SEC) + 1U;
   pbl_modifyl(EFUSEC_TIMR_THRCK_MASK, PBL_FIELD_PREP(EFUSEC_TIMR_THRCK_MASK, thrck),
               efuse->base + SF32LB52_EFUSEC_TIMR_OFFSET);
 
@@ -121,7 +122,7 @@ static int prv_read_locked(const struct pbl_nvmem_sf32lb *efuse, unsigned int of
 
   while (bytes > 0U) {
     const unsigned int bank_offset = offset % SF32LB52_EFUSEC_BANK_SIZE;
-    const size_t len = MIN(bytes, SF32LB52_EFUSEC_BANK_SIZE - bank_offset);
+    const size_t len = PBL_MIN(bytes, SF32LB52_EFUSEC_BANK_SIZE - bank_offset);
 
     ret = prv_read_bank(efuse, offset / SF32LB52_EFUSEC_BANK_SIZE, bank_offset, val, len);
     if (ret != 0) {
@@ -159,5 +160,5 @@ const struct pbl_nvmem_ops pbl_nvmem_sf32lb_ops = {
   .reg_read = prv_reg_read,
 };
 
-#include PBL_DT_INSTANCES(sifli_sf32lb52_efuse)
-#include PBL_DT_INSTANCES(sifli_sf32lb57_efuse)
+#include PBL_DT_INSTANCES(sifli_sf32lb52_efuse_nvmem)
+#include PBL_DT_INSTANCES(sifli_sf32lb57_efuse_nvmem)

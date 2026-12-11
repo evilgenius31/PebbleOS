@@ -9,15 +9,12 @@
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/syscall.h>
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
 #include <pbl/pp/endpoint.h>
 #include <pbl/pp/send.h>
 #include <pbl/pp/session.h>
-#include <pbl/services/alarms/alarm.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/time.h>
-#include <pbl/services/timezone_database.h>
 #include <pbl/util/byteorder.h>
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
@@ -27,23 +24,24 @@
 #include <pbl/util/units.h>
 
 #include <kernel/events.h>
+#include <pebble/services/alarms/alarm.h>
+#include <pebble/services/clock.h>
+#include <pebble/services/time.h>
+#include <pebble/services/timezone_database.h>
 #include <shell/prefs.h>
 #include <syscall/syscall.h>
 
-#ifndef CONFIG_RECOVERY_FW
-#include <pbl/services/notifications/alerts.h>
-#include <pbl/services/notifications/alerts_preferences_private.h>
-#include <pbl/services/notifications/do_not_disturb.h>
-#include <pbl/services/vibes/vibe_client.h>
-#include <pbl/services/vibes/vibe_score.h>
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
+#include <pebble/services/notifications/alerts.h>
+#include <pebble/services/notifications/alerts_preferences_private.h>
+#include <pebble/services/notifications/do_not_disturb.h>
+#include <pebble/services/vibes/vibe_client.h>
+#include <pebble/services/vibes/vibe_score.h>
 #endif
 
 #include <stdio.h>
 
 PBL_LOG_MODULE_DEFINE(service_clock, CONFIG_SERVICE_CLOCK_LOG_LEVEL);
-
-// NOTE: There are CONFIG_RECOVERY_FW ifdefs in this file because PRF does not have
-// timezone support
 
 #define UNKNOWN_TIMEZONE_ID (-1)
 
@@ -52,14 +50,14 @@ static const uint16_t protocol_time_endpoint_id = 11;
 static struct pbl_wallclock_work s_dst_checker;
 static bool s_was_dst;
 
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
 // Armed once the services the chime path uses are initialized.
 static bool s_hourly_chime_armed;
 #define HOURLY_CHIME_GRACE_PERIOD_SECONDS 5
 #endif
 
 static time_t prv_migrate_local_time_to_UTC(time_t local_time) {
-  return time_local_to_utc(local_time);
+  return pbl_tz_local_to_utc(local_time);
 }
 
 typedef struct PBL_PACKED {
@@ -74,7 +72,7 @@ typedef struct PBL_PACKED {
 static_assert(sizeof(time_t) == 4, "Sizeof time_t does not match endpoint definition");
 #endif
 
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_SERVICE_TIMEZONE_DATABASE
 static time_t prv_clock_dstrule_to_timestamp(bool is_end, const TimezoneInfo *tz_info,
                                              const TimezoneDSTRule *rule, int year) {
   struct pbl_tm time_tm = {
@@ -135,7 +133,7 @@ static time_t prv_clock_dstrule_to_timestamp(bool is_end, const TimezoneInfo *tz
   uxtime -= time_tm.tm_gmtoff;
   return uxtime;
 }
-#endif // CONFIG_RECOVERY_FW
+#endif // CONFIG_SERVICE_TIMEZONE_DATABASE
 
 PBL_T_STATIC void prv_update_dstrule_timestamps_by_dstzone_id(TimezoneInfo *tz_info,
                                                               time_t utc_time) {
@@ -145,9 +143,7 @@ PBL_T_STATIC void prv_update_dstrule_timestamps_by_dstzone_id(TimezoneInfo *tz_i
     return;
   }
 
-#if defined(CONFIG_RECOVERY_FW)
-  return;
-#else
+#ifdef CONFIG_SERVICE_TIMEZONE_DATABASE
 
   // Load the pair of TimezoneDSTRule objects from the timezone database
 
@@ -195,14 +191,14 @@ PBL_T_STATIC void prv_update_dstrule_timestamps_by_dstzone_id(TimezoneInfo *tz_i
   tz_info->dst_start = dst_start_stamps[start_idx];
   tz_info->dst_end = dst_end_stamps[end_idx];
 
-#endif // CONFIG_RECOVERY_FW
+#endif // CONFIG_SERVICE_TIMEZONE_DATABASE
 }
 
 // The DST period that ended before tz_info's, or zeros if there is none.
 static void prv_get_prev_dst(const TimezoneInfo *tz_info, time_t *prev_start, time_t *prev_end) {
   *prev_start = 0;
   *prev_end = 0;
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_SERVICE_TIMEZONE_DATABASE
   TimezoneDSTRule dst_rule_begin;
   TimezoneDSTRule dst_rule_end;
 
@@ -218,13 +214,13 @@ static void prv_get_prev_dst(const TimezoneInfo *tz_info, time_t *prev_start, ti
   for (int year = start_tm.tm_year - 1; year <= start_tm.tm_year; year++) {
     const time_t end = prv_clock_dstrule_to_timestamp(true, tz_info, &dst_rule_end, year);
     if (end < tz_info->dst_start) {
-      *prev_end = MAX(*prev_end, end);
+      *prev_end = PBL_MAX(*prev_end, end);
     }
   }
   for (int year = start_tm.tm_year - 1; year <= start_tm.tm_year; year++) {
     const time_t start = prv_clock_dstrule_to_timestamp(false, tz_info, &dst_rule_begin, year);
     if (start < *prev_end) {
-      *prev_start = MAX(*prev_start, start);
+      *prev_start = PBL_MAX(*prev_start, start);
     }
   }
 #endif
@@ -246,11 +242,11 @@ static void prv_handle_timezone_set(TimezoneInfo *tz_info) {
 
 static void prv_clock_get_timezone_info_from_region_id(int16_t region_id, time_t utc_time,
                                                        TimezoneInfo *tz_info) {
-#ifdef CONFIG_RECOVERY_FW
-  *tz_info = (TimezoneInfo){.dst_id = 0};
-#else
+#ifdef CONFIG_SERVICE_TIMEZONE_DATABASE
   timezone_database_load_region_info(region_id, tz_info);
   prv_update_dstrule_timestamps_by_dstzone_id(tz_info, utc_time);
+#else
+  *tz_info = (TimezoneInfo){.dst_id = 0};
 #endif
 }
 
@@ -270,7 +266,7 @@ static TimezoneInfo prv_get_timezone_info_from_data(TimezoneCBData *tz_data) {
   }
 
   // Else, we couldn't find find the specified timezone.
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_TIMEZONE_DATABASE
   TimezoneInfo tz_info = {
     .dst_id = 0,
     .timezone_id = UNKNOWN_TIMEZONE_ID,
@@ -291,7 +287,7 @@ static TimezoneInfo prv_get_timezone_info_from_data(TimezoneCBData *tz_data) {
 // the system RTC. After the time is changed, it generates an event for
 // consumers interested in time changes
 PBL_T_STATIC void prv_update_time_info_and_generate_event(time_t *t, TimezoneInfo *tz_info) {
-  int orig_gmt_offset = time_get_gmtoffset();
+  int orig_gmt_offset = pbl_tz_gmtoff();
   time_t orig_utc_time = pbl_realtime();
   TimezoneInfo tz_adjust_info = {};
 
@@ -327,7 +323,7 @@ PBL_T_STATIC void prv_update_time_info_and_generate_event(time_t *t, TimezoneInf
     rtc_sync_save();
   }
 
-  int new_gmt_offset = time_get_gmtoffset();
+  int new_gmt_offset = pbl_tz_gmtoff();
   int new_utc_time = pbl_realtime();
 
   PBL_ANALYTICS_SET_SIGNED(utc_offset_s, new_gmt_offset);
@@ -428,16 +424,16 @@ void clock_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t *
   }
 }
 
-#ifndef CONFIG_RECOVERY_FW
-PBL_PP_ENDPOINT_DEFINE(PBL_PP_ENDPOINT_CLOCK, PBL_PP_ACCESS_PRIVATE, clock_protocol_msg_callback);
+#ifdef CONFIG_SERVICE_CLOCK_ENDPOINT
+PBL_PP_ENDPOINT_DEFINE(PBL_PP_ENDPOINT_CLOCK, clock_protocol_msg_callback);
 #endif
 
 //! Runs once a minute. DST transitions and the top of the hour both land on minute boundaries.
 PBL_T_STATIC void prv_watch_dst(struct pbl_work *work) {
-  const bool is_dst = time_get_isdst(pbl_realtime());
+  const bool is_dst = pbl_tz_is_dst(pbl_realtime());
 
-#ifndef CONFIG_RECOVERY_FW
-  const time_t seconds_into_hour = time_utc_to_local(pbl_realtime()) % PBL_SEC_PER_HOUR;
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
+  const time_t seconds_into_hour = pbl_tz_utc_to_local(pbl_realtime()) % PBL_SEC_PER_HOUR;
   if (s_hourly_chime_armed && alerts_should_vibrate_for_type(AlertOther) &&
       (seconds_into_hour < HOURLY_CHIME_GRACE_PERIOD_SECONDS)) {
     uint32_t vibe_id = vibe_score_info_get_resource_id(
@@ -473,8 +469,8 @@ void clock_init(void) {
     time_util_update_timezone(&tz_info, 0, 0);
   }
   pbl_wallclock_work_init(&s_dst_checker, prv_watch_dst);
-  s_was_dst = time_get_isdst(pbl_realtime());
-#ifndef CONFIG_RECOVERY_FW
+  s_was_dst = pbl_tz_is_dst(pbl_realtime());
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
   s_hourly_chime_armed = false;
 #endif
   pbl_wallclock_work_start(&pbl_sys_workq_high, &s_dst_checker, 60, 1);
@@ -488,7 +484,7 @@ void clock_init_prev_dst(void) {
   }
 }
 
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_NOTIFICATIONS
 void clock_hourly_chime_arm(void) {
   s_hourly_chime_armed = true;
 }
@@ -698,14 +694,14 @@ PBL_SYSCALL(time_t, clock_to_timestamp, (VAL, WeekDay, day), (VAL, int, hour), (
   cal.tm_hour = hour;
   cal.tm_min = minute;
   cal.tm_sec = 0;
-  cal.tm_gmtoff = time_get_gmtoffset();
+  cal.tm_gmtoff = pbl_tz_gmtoff();
   cal.tm_isdst = 0;
 
   t = pbl_mktime(&cal);
-  if (time_get_isdst(t)) {
-    t -= time_get_dstoffset();
-    if (!time_get_isdst(t)) {
-      t = time_get_dst_start();
+  if (pbl_tz_is_dst(t)) {
+    t -= pbl_tz_dst_offset();
+    if (!pbl_tz_is_dst(t)) {
+      t = pbl_tz_dst_start();
     }
   }
 
@@ -725,11 +721,12 @@ void clock_get_timezone_region(char *region_name, const size_t buffer_size) {
       // Show something like UTC-4 or UTC-10.25
       // This will typically happen in the emulator when we know the UTC offset, but not
       // the timezone (fallback case).
-      int gmt_offset_m = time_get_gmtoffset() / PBL_SEC_PER_MIN;
+      int gmt_offset_m = pbl_tz_gmtoff() / PBL_SEC_PER_MIN;
       int hour_offset = gmt_offset_m / PBL_MIN_PER_HOUR;
 
       char min_buf[4] = {};
-      int min_offset_percent = ((ABS(gmt_offset_m) % PBL_MIN_PER_HOUR) * 100) / PBL_MIN_PER_HOUR;
+      int min_offset_percent =
+          ((PBL_ABS(gmt_offset_m) % PBL_MIN_PER_HOUR) * 100) / PBL_MIN_PER_HOUR;
       if (min_offset_percent) {
         snprintf(min_buf, sizeof(min_buf), ".%d", min_offset_percent);
       }
@@ -804,7 +801,7 @@ static time_t prv_round(time_t round_me, time_t multiple, int round_type) {
     case RoundTypeHalfDown:
       return ((round_me + multiple / 2 - 1) / multiple) * multiple;
     case RoundTypeAlwaysUp:
-      return ((round_me + multiple - 1) / multiple) * multiple;
+      return PBL_DIV_ROUND_UP(round_me, multiple) * multiple;
     case RoundTypeAlwaysDown:
       return (round_me / multiple) * multiple;
     case RoundTypeHalfUp:
@@ -1031,7 +1028,7 @@ size_t clock_get_month_named_abbrev_date(char *buffer, size_t buffer_size, time_
 
 void clock_get_since_time(char *buffer, int buf_size, time_t timestamp) {
   const time_t now = pbl_realtime();
-  const time_t clamped_timestamp = MIN(now, timestamp);
+  const time_t clamped_timestamp = PBL_MIN(now, timestamp);
   prv_clock_get_relative_time_string(buffer, buf_size, clamped_timestamp, false, PBL_HOUR_PER_DAY,
                                      true);
 }
@@ -1053,7 +1050,7 @@ void clock_get_until_time_without_fulltime(char *buffer, int buf_size, time_t ti
 PBL_SYSCALL(void, sys_clock_get_timezone, (OUT_BUF, char *, timezone, TIMEZONE_NAME_LENGTH),
             (VAL, size_t, buffer_size)) {
   if (from_user) {
-    buffer_size = MIN(buffer_size, TIMEZONE_NAME_LENGTH);
+    buffer_size = PBL_MIN(buffer_size, TIMEZONE_NAME_LENGTH);
   }
   clock_get_timezone_region(timezone, buffer_size);
 }
@@ -1086,7 +1083,7 @@ const char *clock_get_relative_daypart_string(time_t current_timestamp,
   pbl_localtime_r(&current_timestamp, &current_tm);
 
   // Look for the furthest time in the future that we are "above"
-  for (int i = ARRAY_LENGTH(daypart_messages) - 1; i >= 0; i--) {
+  for (int i = PBL_ARRAY_SIZE(daypart_messages) - 1; i >= 0; i--) {
     if ((current_tm.tm_hour + hours_in_the_future) >= daypart_messages[i].hour_offset) {
       message = daypart_messages[i].message;
       break;
@@ -1128,7 +1125,7 @@ static int prv_cmd_tz_clear(const struct pbl_shell *sh, size_t argc, char **argv
   return 0;
 }
 
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_TIMEZONE_DATABASE
 static int prv_cmd_show(const struct pbl_shell *sh, size_t argc, char **argv) {
   time_t utc = pbl_realtime();
   if (argc > 1) {
@@ -1143,19 +1140,19 @@ static int prv_cmd_show(const struct pbl_shell *sh, size_t argc, char **argv) {
   clock_get_timezone_region(region, sizeof(region));
 
   pbl_shell_print(sh, "UTC: %" PRIi32, (int32_t)utc);
-  pbl_shell_print(sh, "Local: %" PRIi32, (int32_t)time_utc_to_local(utc));
-  pbl_shell_print(sh, "Offset: %" PRIi32, time_get_gmtoffset());
-  pbl_shell_print(sh, "DST: %d", time_get_isdst(utc));
+  pbl_shell_print(sh, "Local: %" PRIi32, (int32_t)pbl_tz_utc_to_local(utc));
+  pbl_shell_print(sh, "Offset: %" PRIi32, pbl_tz_gmtoff());
+  pbl_shell_print(sh, "DST: %d", pbl_tz_is_dst(utc));
   pbl_shell_print(sh, "Region: %s", clock_is_timezone_set() ? region : "");
   return 0;
 }
 #endif
 
 PBL_SHELL_SUBCMD_SET_CREATE(sub_time);
-PBL_SHELL_CMD_REGISTER(time, sub_time, "Time and timezone", nullptr);
+PBL_SHELL_SUBCMD_ADD(sub_pebble, time, sub_time, "Time and timezone", nullptr, 0, 0);
 PBL_SHELL_SUBCMD_ADD(sub_time, set, nullptr, "Set the time <unix_timestamp>", prv_cmd_set, 2, 0);
 PBL_SHELL_SUBCMD_ADD(sub_time, tz_clear, nullptr, "Clear the timezone", prv_cmd_tz_clear, 0, 0);
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SERVICE_TIMEZONE_DATABASE
 PBL_SHELL_SUBCMD_ADD(sub_time, show, nullptr, "Show the time and timezone [unix_timestamp]",
                      prv_cmd_show, 1, 1);
 #endif

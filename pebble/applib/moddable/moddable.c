@@ -5,16 +5,16 @@
 
 #include <pbl/kernel/syscall.h>
 #include <pbl/pp/endpoint.h>
-#include <pbl/services/evented_timer.h>
 
 #include <applib/app.h>
 #include <applib/app_logging.h>
 #include <applib/moddable/moddable.h>
 #include <applib/ui/dialogs/expandable_dialog.h>
 #include <logging/logging_private.h>
+#include <pebble/services/evented_timer.h>
 #include <syscall/syscall.h>
 
-#if defined(CONFIG_MODDABLE_XS) && !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_MODDABLE_XS
 #include <pbl/kernel/malloc.h>
 
 #include <applib/app_malloc.h>
@@ -30,7 +30,7 @@
 
 void xsbug_protocol_msg_callback(struct pbl_pp_session *session, const uint8_t *msg, size_t length);
 
-PBL_PP_ENDPOINT_DEFINE(PBL_PP_ENDPOINT_XSBUG, PBL_PP_ACCESS_ANY, xsbug_protocol_msg_callback);
+PBL_PP_ENDPOINT_DEFINE(PBL_PP_ENDPOINT_XSBUG, xsbug_protocol_msg_callback);
 
 static ExpandableDialog *prv_create_fatal_dialog(const char *message) {
   ExpandableDialog *dialog = expandable_dialog_create("");
@@ -123,6 +123,7 @@ PBL_SYSCALL(void, moddable_createMachine, (VAL, ModdableCreationRecord *, cr)) {
   }
 
   ModdablePebbleAppState state = app_zalloc_check(sizeof(ModdablePebbleAppStateRecord));
+  state->eventedTimer = EVENTED_TIMER_INVALID_ID;
   app_state_set_js_memory_api_context((void *)state);
 
   // Read flags if the record is large enough to include them
@@ -193,7 +194,6 @@ PBL_SYSCALL(void, moddable_createMachine, (VAL, ModdableCreationRecord *, cr)) {
   state->the = the;
   s_app_build_ffi = (txBuildFFI)fxBuildFFI;
   state->fxBuildFFI = fxBuildFFI ? (void *)prv_build_ffi : nullptr;
-  state->eventedTimer = EVENTED_TIMER_INVALID_ID;
 
   evented_timer_register(1, false, (EventedTimerCallback)modRunMachineSetup, the);
 

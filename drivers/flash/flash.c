@@ -8,7 +8,7 @@
 #include <stdint.h>
 
 #include <pbl/analytics/analytics.h>
-#include <pbl/drivers/flash.h>
+#include <pbl/drivers/flash/driver.h>
 #include <pbl/drivers/watchdog.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/compiler.h>
@@ -58,7 +58,7 @@ static bool prv_is_blank(const struct pbl_flash *flash, uint32_t addr, size_t le
   uint8_t buf[BLANK_CHECK_CHUNK];
 
   while (len > 0U) {
-    size_t chunk = MIN(sizeof(buf), len);
+    size_t chunk = PBL_MIN(sizeof(buf), len);
     int ret;
 
     ret = flash->ops->read(flash, addr, buf, chunk);
@@ -121,7 +121,7 @@ static void prv_resume(const struct pbl_flash *flash) {
 }
 
 static void prv_resume_timer_fn(struct pbl_work *work) {
-  prv_resume(container_of(work, struct pbl_flash_state, resume_timer.work)->flash);
+  prv_resume(PBL_CONTAINER_OF(work, struct pbl_flash_state, resume_timer.work)->flash);
 }
 
 static void prv_schedule_resume(const struct pbl_flash *flash, uint32_t delay_ms) {
@@ -162,7 +162,7 @@ static int prv_erase_step_locked(const struct pbl_flash *flash, uint32_t *wait_m
   if (st->erase.in_progress) {
     ret = flash->ops->erase_status(flash);
     if (ret == -EBUSY || ret == -EAGAIN) {
-      *wait_ms = MAX(1U, st->erase.expected_ms / 8U);
+      *wait_ms = PBL_MAX(1U, st->erase.expected_ms / 8U);
       return -EINPROGRESS;
     }
 
@@ -214,7 +214,7 @@ static int prv_erase_step_locked(const struct pbl_flash *flash, uint32_t *wait_m
   st->erase.expected_ms = (unit == flash->geometry->sector_size)
                               ? flash->geometry->sector_erase_ms
                               : flash->geometry->subsector_erase_ms;
-  *wait_ms = MAX(1U, (st->erase.expected_ms * 7U) / 8U);
+  *wait_ms = PBL_MAX(1U, (st->erase.expected_ms * 7U) / 8U);
 
   return -EINPROGRESS;
 }
@@ -256,7 +256,7 @@ static void prv_poll(const struct pbl_flash *flash) {
 }
 
 static void prv_poll_timer_fn(struct pbl_work *work) {
-  prv_poll(container_of(work, struct pbl_flash_state, poll_timer.work)->flash);
+  prv_poll(PBL_CONTAINER_OF(work, struct pbl_flash_state, poll_timer.work)->flash);
 }
 
 static int prv_erase_check(const struct pbl_flash *flash, uint32_t addr, size_t *len) {
@@ -270,7 +270,7 @@ static int prv_erase_check(const struct pbl_flash *flash, uint32_t addr, size_t 
     return -EINVAL;
   }
 
-  *len = ((*len + subsector_size - 1U) / subsector_size) * subsector_size;
+  *len = PBL_DIV_ROUND_UP(*len, subsector_size) * subsector_size;
   if (!prv_in_range(flash, addr, *len)) {
     return -EINVAL;
   }
@@ -318,7 +318,9 @@ static int prv_erase_coredump(const struct pbl_flash *flash, uint32_t addr, size
       return -EACCES;
     }
 
-    watchdog_feed();
+#ifdef CONFIG_WATCHDOG
+    (void)pbl_watchdog_feed(WATCHDOG);
+#endif
 
     ret = flash->ops->erase(flash, addr, unit);
     if (ret < 0) {
@@ -337,7 +339,9 @@ static int prv_erase_coredump(const struct pbl_flash *flash, uint32_t addr, size
     addr += unit;
   }
 
-  watchdog_feed();
+#ifdef CONFIG_WATCHDOG
+  (void)pbl_watchdog_feed(WATCHDOG);
+#endif
 
   return 0;
 }
@@ -376,11 +380,13 @@ static void prv_idle_pm_init(const struct pbl_flash *flash) {
 #endif // CONFIG_FLASH_IDLE_PM
 
 int pbl_flash_dev_init(const struct pbl_device *dev) {
-  const struct pbl_flash *flash = container_of(dev, const struct pbl_flash, dev);
+  const struct pbl_flash *flash = PBL_CONTAINER_OF(dev, const struct pbl_flash, dev);
   struct pbl_flash_state *st = flash->state;
   int ret;
 
   st->flash = flash;
+  pbl_mutex_init(&st->lock);
+  pbl_sem_init(&st->erase_sem, 1U, 1U);
   pbl_delayed_work_init(&st->poll_timer, prv_poll_timer_fn);
   pbl_delayed_work_init(&st->resume_timer, prv_resume_timer_fn);
 
@@ -441,7 +447,7 @@ static void prv_sys_off_prepare(enum pbl_sys_off_mode mode, void *user_data) {
   const struct pbl_device *dev;
 
   PBL_DEVICE_CLASS_FOREACH(&pbl_flash_class, dev) {
-    pbl_flash_stop(container_of(dev, const struct pbl_flash, dev));
+    pbl_flash_stop(PBL_CONTAINER_OF(dev, const struct pbl_flash, dev));
   }
 }
 
@@ -473,6 +479,14 @@ void pbl_flash__access_end(const struct pbl_flash *flash) {
   if (!flash->state->coredump) {
     pbl_mutex_unlock(&flash->state->lock);
   }
+}
+
+const struct pbl_flash_geometry *pbl_flash_get_geometry(const struct pbl_flash *flash) {
+  return flash->geometry;
+}
+
+bool pbl_flash_needs_erase(const struct pbl_flash *flash) {
+  return (flash->geometry->flags & PBL_FLASH_NO_ERASE) == 0U;
 }
 
 void pbl_flash_set_map(const struct pbl_flash *flash, const void *ptr, uint32_t len) {

@@ -40,7 +40,10 @@ pbl_library_sources(service.c util.c)
 : Add the sources matching glob patterns, re-evaluated when the build
   regenerates. An `EXCLUDE` pattern is a glob relative to the directory
   (`voice/*.c`, `**/system_nrf*.c`) or a directory whose whole subtree is
-  dropped (`vendor`, `ble_hrm/**`).
+  dropped (`vendor`, `legacy/**`).
+
+`pbl_library_sources_glob_ifdef(SYMBOL pattern...)`
+: `pbl_library_sources_glob()` when a Kconfig symbol is set.
 
 `pbl_library_include_directories(dir...)`, `pbl_library_compile_definitions(def...)`, `pbl_library_compile_options(opt...)`
 : Compile settings private to the current library.
@@ -88,11 +91,11 @@ follow the configuration:
 
 ```cmake
 pbl_add_subdirectory_ifdef(CONFIG_AUDIO audio)
-pbl_library_sources_ifdef(CONFIG_ACCEL_LSM6DSO lsm6dso/lsm6dso.c)
+pbl_library_sources_ifdef(CONFIG_SENSOR_IMU_LSM6DSO lsm6dso.c)
 ```
 
-`pbl_add_subdirectory_ifdef(SYMBOL dir...)`
-: `add_subdirectory()` when a Kconfig symbol is set.
+`pbl_add_subdirectory_ifdef(SYMBOL dir...)`, `pbl_add_subdirectory_ifndef(SYMBOL dir...)`
+: `add_subdirectory()` when a Kconfig symbol is, or is not, set.
 
 ## Linker script
 
@@ -167,4 +170,4 @@ none of the firmware's headers:
 ## Unit tests
 
 The unit tests are a separate CMake project, built for the host. Tests are
-declared with `pbl_clar_test()`; see {doc}`../tests/unit`.
+declared with `pbl_unit_test()`; see {doc}`../tests/unit`.

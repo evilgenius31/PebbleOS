@@ -6,4 +6,10 @@ expect:
   - 'rtc: 2 s later it counted on: yes'
   - 'rtc: restored'
   - 'Sample done'
-roles: [rtc]
+roles:
+  - rtc
+integration:
+  - qemu_pebble/m33
+  - obelix@pvt
+  - stm32h747i_disco/m7
+  - rpi_pico2_w

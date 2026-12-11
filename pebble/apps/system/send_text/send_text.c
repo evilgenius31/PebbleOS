@@ -10,13 +10,6 @@
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/blob_db/ios_notif_pref_db.h>
-#include <pbl/services/blob_db/watch_app_prefs_db.h>
-#include <pbl/services/contacts/contacts.h>
-#include <pbl/services/notifications/notification_constants.h>
-#include <pbl/services/send_text_service.h>
-#include <pbl/services/timeline/timeline.h>
-#include <pbl/services/timeline/timeline_actions.h>
 
 #include <applib/app.h>
 #include <applib/app_exit_reason.h>
@@ -24,6 +17,13 @@
 #include <applib/ui/app_window_stack.h>
 #include <applib/ui/ui.h>
 #include <apps/system/timeline/peek_layer.h>
+#include <pebble/services/blob_db/ios_notif_pref_db.h>
+#include <pebble/services/blob_db/watch_app_prefs_db.h>
+#include <pebble/services/contacts/contacts.h>
+#include <pebble/services/notifications/notification_constants.h>
+#include <pebble/services/send_text_service.h>
+#include <pebble/services/timeline/timeline.h>
+#include <pebble/services/timeline/timeline_actions.h>
 #include <process_state/app_state/app_state.h>
 #include <resource/resource_ids.auto.h>
 #include <shell/prefs.h>
@@ -292,7 +292,7 @@ static void prv_init(void) {
   app_state_set_user_data(data);
 
   Window *window = &data->window;
-  window_init(window, WINDOW_NAME("Send Text"));
+  window_init(window, WINDOW_NAME("Chat"));
   window_set_user_data(window, data);
 
   Layer *window_root_layer = &window->layer;
@@ -385,7 +385,7 @@ const PebbleProcessMd *send_text_app_get_info(void) {
           .main_func = prv_main,
           .uuid = UUID_SEND_TEXT_DATA_SOURCE,
         },
-    .name = pbl_i18n_noop("Send Text"),
+    .name = pbl_i18n_noop("Chat"),
     .icon_resource_id = RESOURCE_ID_SEND_TEXT_APP_GLANCE,
   };
 

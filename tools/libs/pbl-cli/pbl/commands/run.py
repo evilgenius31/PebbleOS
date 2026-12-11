@@ -28,6 +28,13 @@ class Run(PblCommand):
             help="When flashing a device, also flash the system resources",
         )
         parser.add_argument(
+            "--provision",
+            action="store_true",
+            help="When flashing a recovery firmware build, write it where the "
+            "bootloader installs it from and erase the firmware, as a watch is "
+            "provisioned, instead of flashing it to run",
+        )
+        parser.add_argument(
             "--image",
             action="append",
             metavar="NAME",
@@ -51,7 +58,8 @@ class Run(PblCommand):
                 resources=args.resources,
                 extra_args=extra_args,
                 images=args.image,
-                watch=self.lab_watch(build, args.tty),
+                provision=args.provision,
+                device=self.lab_device(build, args.tty),
             )
             if "run" not in runner.capabilities().commands:
                 if extra_args:

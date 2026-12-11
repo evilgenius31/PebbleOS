@@ -1,8 +1,11 @@
 # SPDX-FileCopyrightText: 2026 Core Devices LLC
 # SPDX-License-Identifier: Apache-2.0
 
+import errno
 import os
 import platform
+import socket
+import stat
 import sys
 
 from pbl import emulator, lock
@@ -21,17 +24,32 @@ NO_DECORATION = "none"
 GDB_PROXY_PORT = 1233
 
 
+def bt_address(value):
+    """The address --bt-addr was given, checked."""
+    try:
+        return emulator.bt_static_address(value)
+    except ValueError as e:
+        raise RunnerError(f"--bt-addr: {e}") from None
+
+
 class QemuRunner(Runner):
     name = "qemu"
 
     def __init__(
-        self, cfg, keep_flash_image=False, decoration=None, sunlight=False, bt_hci=None
+        self,
+        cfg,
+        keep_flash_image=False,
+        decoration=None,
+        sunlight=False,
+        bt_hci=None,
+        bt_addr=None,
     ):
         super().__init__(cfg)
         self.keep_flash_image = keep_flash_image
         self.decoration = decoration
         self.sunlight = sunlight
         self.bt_hci = bt_hci
+        self.bt_addr = bt_addr
 
     @classmethod
     def capabilities(cls):
@@ -39,7 +57,7 @@ class QemuRunner(Runner):
 
     @classmethod
     def supports(cls, cfg):
-        return bool(cfg.build.config.CONFIG_QEMU)
+        return bool(cfg.build.config.CONFIG_SOC_QEMU_PEBBLE)
 
     @classmethod
     def do_add_parser(cls, parser):
@@ -53,7 +71,7 @@ class QemuRunner(Runner):
             "--decoration",
             metavar="NAME",
             help="SDL decoration the emulator draws around the screen, or "
-            "'none' (default: the board's first)",
+            "'none' (default: the build's first)",
         )
         parser.add_argument(
             "--sunlight",
@@ -63,8 +81,14 @@ class QemuRunner(Runner):
         parser.add_argument(
             "--bt-hci",
             metavar="CHARDEV",
-            help="H4 Bluetooth controller for builds with CONFIG_BT_HCI_UART, "
+            help="H4 Bluetooth controller for builds with CONFIG_NIMBLE_HCI_UART, "
             "e.g. the serial port /dev/cu.usbmodem1101",
+        )
+        parser.add_argument(
+            "--bt-addr",
+            metavar="ADDRESS",
+            help="Random static Bluetooth address the watch uses, e.g. "
+            "C0:00:00:00:00:01, instead of its controller's",
         )
 
     @classmethod
@@ -75,6 +99,7 @@ class QemuRunner(Runner):
             decoration=getattr(args, "decoration", None),
             sunlight=getattr(args, "sunlight", False),
             bt_hci=getattr(args, "bt_hci", None),
+            bt_addr=getattr(args, "bt_addr", None),
         )
 
     def locks(self, command):
@@ -92,15 +117,22 @@ class QemuRunner(Runner):
         build = self.cfg.build
         decoration = self._decoration(build)
 
-        hci_uart = bool(build.config.CONFIG_BT_HCI_UART)
+        hci_uart = bool(build.config.CONFIG_NIMBLE_HCI_UART)
         if hci_uart and not self.bt_hci:
             raise RunnerError(
-                "the build uses CONFIG_BT_HCI_UART; pass --bt-hci with the "
+                "the build uses CONFIG_NIMBLE_HCI_UART; pass --bt-hci with the "
                 "controller's serial port"
             )
         if self.bt_hci and not hci_uart:
-            raise RunnerError("--bt-hci needs a build with CONFIG_BT_HCI_UART=y")
+            raise RunnerError("--bt-hci needs a build with CONFIG_NIMBLE_HCI_UART=y")
+        if self.bt_addr:
+            if not build.config.CONFIG_NIMBLE_ID_ADDR_QEMU:
+                raise RunnerError("--bt-addr needs a build with CONFIG_NIMBLE_ID_ADDR_QEMU=y")
+            self.bt_addr = bt_address(self.bt_addr)
 
+        # Before the images are rebuilt, which would pull them from under a
+        # running emulator.
+        self._claim_sockets(build)
         return self.run_program(
             self._command_line(build, decoration, self._flash_images(build)),
             cwd=build.topdir,
@@ -120,6 +152,29 @@ class QemuRunner(Runner):
         ]  # fmt: skip
         images = self._flash_images(build)
         return argv + self._machine_args(build, images, audio=False), {}
+
+    def _claim_sockets(self, build):
+        """Remove the control sockets a previous emulator left, refusing if
+        one is still being served, or is not a socket."""
+        for name in (emulator.MONITOR_SOCKET, emulator.QMP_SOCKET):
+            path = build.join(name)
+            if not os.path.lexists(path):
+                continue
+            if not stat.S_ISSOCK(os.lstat(path).st_mode):
+                raise RunnerError(
+                    f"{path} is in the way of the emulator, and not a socket"
+                )
+            with socket.socket(socket.AF_UNIX) as probe:
+                result = probe.connect_ex(path)
+            if result == 0:
+                raise RunnerError(
+                    f"an emulator is already running from {build.path} ({path}); "
+                    "quit it first"
+                )
+            if result not in (errno.ECONNREFUSED, errno.ENOENT):
+                raise RunnerError(f"cannot check {path}: {os.strerror(result)}")
+            if not self.cfg.dry_run:
+                os.unlink(path)
 
     def _flash_images(self, build):
         """Build the flash images, which are build artifacts, and return the
@@ -151,14 +206,14 @@ class QemuRunner(Runner):
         ]
 
     def _decoration(self, build):
-        available = build.board_spec.qemu.get("decorations", [])
+        available = (build.config.CONFIG_SOC_QEMU_PEBBLE_DECORATIONS or "").split()
         if self.decoration is None:
             return available[0] if available else None
         if self.decoration == NO_DECORATION:
             return None
         if self.decoration not in available:
             raise RunnerError(
-                f"board {build.board} has no '{self.decoration}' decoration; "
+                f"the build has no '{self.decoration}' decoration; "
                 f"available: {', '.join(available + [NO_DECORATION])}"
             )
         return self.decoration
@@ -178,6 +233,10 @@ class QemuRunner(Runner):
             ]
         else:
             machine_args = ["-machine", machine]
+        if build.config.CONFIG_QEMU_CPU:
+            machine_args += ["-cpu", build.config.CONFIG_QEMU_CPU]
+        if build.config.CONFIG_QEMU_RAM_SIZE:
+            machine_args += ["-m", f"{build.config.CONFIG_QEMU_RAM_SIZE}B"]
 
         # The ELF is loaded as the kernel so QEMU sets the vector table up.
         return machine_args + [
@@ -197,10 +256,6 @@ class QemuRunner(Runner):
         # Both control sockets are recreated on every launch.
         monitor = build.join(emulator.MONITOR_SOCKET)
         qmp = build.join(emulator.QMP_SOCKET)
-        if not self.cfg.dry_run:
-            for socket in (monitor, qmp):
-                if os.path.exists(socket):
-                    os.unlink(socket)
 
         launch = [
             qemu,
@@ -215,4 +270,6 @@ class QemuRunner(Runner):
         ]
         if self.bt_hci:
             launch += ["-serial", self.bt_hci]
+        if self.bt_addr:
+            machine_args += ["-global", f"pebble-sysctrl.bt-addr={self.bt_addr}"]
         return launch + machine_args + list(self.cfg.extra_args)

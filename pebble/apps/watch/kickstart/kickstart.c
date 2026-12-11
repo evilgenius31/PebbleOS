@@ -6,9 +6,6 @@
 #include <string.h>
 
 #include <pbl/kernel/time.h>
-#include <pbl/services/activity/health_util.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/time.h>
 #include <pbl/util/size.h>
 #include <pbl/util/string.h>
 #include <pbl/util/testing.h>
@@ -23,6 +20,9 @@
 #include <applib/ui/app_window_stack.h>
 #include <applib/ui/ui.h>
 #include <apps/system/timeline/text_node.h>
+#include <pebble/services/activity/health_util.h>
+#include <pebble/services/clock.h>
+#include <pebble/services/time.h>
 #include <process_state/app_state/app_state.h>
 #include <resource/resource_ids.auto.h>
 
@@ -100,7 +100,7 @@ static GPoint prv_steps_to_point(int32_t cur, int32_t total, GRect frame) {
 #elif PBL_ROUND
   // Simply a calculated point on the circumference
   const int32_t angle = DIV_X(360 * MULT_X(cur, total));
-  return gpoint_from_polar(frame, GOvalScaleModeFitCircle, DEG_TO_TRIGANGLE(angle));
+  return gpoint_from_polar(frame, GOvalScaleModeFitCircle, PBL_DEG_TO_TRIGANGLE(angle));
 #endif
 }
 
@@ -108,8 +108,8 @@ static GPoint prv_steps_to_point(int32_t cur, int32_t total, GRect frame) {
 static GPoint prv_inset_point(GRect *frame, GPoint outer_point, int32_t inset_amount) {
   // Insets the given point by the specified amount
   return (GPoint){
-    .x = MAX(inset_amount - 1, MIN(outer_point.x, frame->size.w - inset_amount)),
-    .y = MAX(inset_amount - 1, MIN(outer_point.y, frame->size.h - inset_amount))
+    .x = PBL_MAX(inset_amount - 1, PBL_MIN(outer_point.x, frame->size.w - inset_amount)),
+    .y = PBL_MAX(inset_amount - 1, PBL_MIN(outer_point.y, frame->size.h - inset_amount))
   };
 }
 #endif
@@ -163,7 +163,7 @@ static void prv_draw_outer_ring(GContext *ctx, int32_t current, int32_t total,
   // start the path with start_outer_point
   path.points[path.num_points++] = start_outer_point;
   // loop through and add all the corners b/w start and end
-  for (uint16_t i = 0; i < ARRAY_LENGTH(corners); i++) {
+  for (uint16_t i = 0; i < PBL_ARRAY_SIZE(corners); i++) {
     if (corners[i] > 0 && corners[i] < current) {
       path.points[path.num_points++] = prv_steps_to_point(corners[i], total, outer_bounds);
     }
@@ -172,7 +172,7 @@ static void prv_draw_outer_ring(GContext *ctx, int32_t current, int32_t total,
   path.points[path.num_points++] = end_outer_point;
   path.points[path.num_points++] = end_inner_point;
   // loop though backwards and add all the corners b/w end and start
-  for (int i = ARRAY_LENGTH(corners) - 1; i >= 0; i--) {
+  for (int i = PBL_ARRAY_SIZE(corners) - 1; i >= 0; i--) {
     if (corners[i] > 0 && corners[i] < current) {
       path.points[path.num_points++] = prv_inset_point(
           &frame, prv_steps_to_point(corners[i], total, outer_bounds), fill_thickness);
@@ -198,7 +198,7 @@ static void prv_draw_outer_ring(GContext *ctx, int32_t current, int32_t total,
 
 #elif PBL_ROUND
   const int32_t degree = total ? (360 * current / total) : 0;
-  const int32_t to_angle = DEG_TO_TRIGANGLE(degree);
+  const int32_t to_angle = PBL_DEG_TO_TRIGANGLE(degree);
   graphics_fill_radial(ctx, outer_bounds, GOvalScaleModeFitCircle, fill_thickness, 0, to_angle);
 #endif
 }
@@ -211,7 +211,7 @@ static void prv_draw_outer_dots(GContext *ctx, GRect bounds) {
   const int num_dots = 12;
   for (int i = 0; i < num_dots; i++) {
     GPoint pos = gpoint_from_polar(inset_bounds, GOvalScaleModeFitCircle,
-                                   DEG_TO_TRIGANGLE(i * 360 / num_dots));
+                                   PBL_DEG_TO_TRIGANGLE(i * 360 / num_dots));
 
     const int dot_radius = 2;
     graphics_context_set_fill_color(ctx, GColorDarkGray);
@@ -435,7 +435,7 @@ static void prv_base_layer_update_proc(Layer *layer, GContext *ctx) {
   const int goal_line_width = 4;
 
   // draw yellow goal line
-  prv_draw_goal_line(ctx, data->typical_steps, MAX(data->daily_steps_avg, data->typical_steps),
+  prv_draw_goal_line(ctx, data->typical_steps, PBL_MAX(data->daily_steps_avg, data->typical_steps),
                      goal_line_length, goal_line_width, bounds, GColorYellow);
 
   const bool has_bpm = (data->current_bpm > 0);
@@ -508,7 +508,7 @@ static void prv_normalize_data(KickstartData *data) {
   // to a slightly more reasonable number.
   // This fixes an integer rounding problem when the value is very small
   const int min_daily_steps_avg = 100;
-  data->daily_steps_avg = MAX(data->daily_steps_avg, min_daily_steps_avg);
+  data->daily_steps_avg = PBL_MAX(data->daily_steps_avg, min_daily_steps_avg);
 
   // increase daily avg 5% more than current steps if current steps is more than 95% of daily avg
   if (data->current_steps >= (data->daily_steps_avg * 95 / 100)) {

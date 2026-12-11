@@ -13,8 +13,8 @@
 #include <pbl/kernel/msgq.h>
 #include <pbl/kernel/poll.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/app_outbox_service.h>
 
+#include <pebble/services/app_outbox_service.h>
 #include <syscall/syscall.h>
 #include <system/die.h>
 #include <system/reboot_reason.h>
@@ -319,7 +319,7 @@ static void *prv_buffer_slot(PebbleEvent *event) {
     case PEBBLE_BLOBDB_EVENT:
       return &event->blob_db.key;
 
-    case PBL_BT_PEBBLE_PAIRING_EVENT:
+    case PEBBLE_BT_PAIRING_EVENT:
       if (event->bluetooth.pair.type == PebbleBluetoothPairEventTypePairingUserConfirmation) {
         return &event->bluetooth.pair.confirmation_info;
       }
@@ -334,20 +334,6 @@ static void *prv_buffer_slot(PebbleEvent *event) {
     case PEBBLE_REMINDER_EVENT:
       return &event->reminder.reminder_id;
 
-    case PEBBLE_BLE_GATT_CLIENT_EVENT:
-      if (event->bluetooth.le.gatt_client.subtype == PebbleBLEGATTClientEventTypeServiceChange) {
-        return &event->bluetooth.le.gatt_client_service.info;
-      }
-      break;
-#ifdef CONFIG_MFG
-    case PEBBLE_HRM_EVENT:
-      if (event->hrm.event_type == HRMEvent_CTR) {
-        return &event->hrm.ctr;
-      } else if (event->hrm.event_type == HRMEvent_Leakage) {
-        return &event->hrm.leakage;
-      }
-      break;
-#endif
     case PEBBLE_APP_GLANCE_EVENT:
       return &event->app_glance.app_uuid;
 
@@ -416,7 +402,7 @@ void event_queue_cleanup_and_reset(struct pbl_msgq *queue) {
     }
     // event service does some book-keeping about events, notify it that we're dropping these.
     sys_event_service_cleanup(&event);
-#if !defined(CONFIG_RECOVERY_FW)
+#ifdef CONFIG_SERVICE_APP_OUTBOX_SERVICE
     // app outbox service messages need to be cleaned up:
     app_outbox_service_cleanup_event(&event);
 #endif

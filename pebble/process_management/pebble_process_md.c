@@ -301,12 +301,44 @@ static bool prv_app_display_fits(GSize size, bool round) {
 #endif
 }
 
+bool process_metadata_resources_match(const PebbleProcessMd *md, const ResourceVersion *version) {
+  const ResourceVersion built_with = process_metadata_get_res_version(md);
+  const PebblePlatformInfo *platform_info = process_metadata_get_platform_info(md);
+  if (platform_info && (platform_info->flags & PROCESS_PLATFORM_INFO_FLAG_RESOURCE_SET)) {
+    // No pack has an ID of zero: it is the timestamp of every pack that is of no set
+    return (built_with.timestamp != 0) && (version->timestamp == built_with.timestamp);
+  }
+  return version->crc == built_with.crc;
+}
+
+bool process_metadata_has_required_features(const PebbleProcessMd *md, uint32_t features) {
+  const PebblePlatformInfo *platform_info = process_metadata_get_platform_info(md);
+  // One built for a platform says what that platform has, which is not what it needs
+  if (!platform_info || !(platform_info->flags & PROCESS_PLATFORM_INFO_FLAG_FLEXIBLE)) {
+    return true;
+  }
+  return (platform_info->features & ~features) == 0;
+}
+
 GSize process_metadata_get_app_framebuffer_size(const PebbleProcessMd *md) {
   const GSize display_size = GSize(PBL_DISPLAY_WIDTH, PBL_DISPLAY_HEIGHT);
 
   // An app that says which display it was built for draws to a framebuffer of that size
   const PebblePlatformInfo *platform_info = process_metadata_get_platform_info(md);
   if (platform_info) {
+    // One built for every display of its class draws to this one's, up to the largest it says
+    // it draws to
+    if (platform_info->flags & PROCESS_PLATFORM_INFO_FLAG_FLEXIBLE) {
+      GSize size = display_size;
+      if ((platform_info->display_width > 0) && (platform_info->display_width < size.w)) {
+        size.w = platform_info->display_width;
+      }
+      if ((platform_info->display_height > 0) && (platform_info->display_height < size.h)) {
+        size.h = platform_info->display_height;
+      }
+      // A round display cannot show an app in a part of itself
+      return PBL_IF_ROUND_ELSE(display_size, size);
+    }
     const GSize size = GSize(platform_info->display_width, platform_info->display_height);
     const bool round = (platform_info->display_shape == PLATFORM_DISPLAY_SHAPE_ROUND);
     // A shape this firmware does not know is one it cannot show

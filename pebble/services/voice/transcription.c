@@ -1,12 +1,12 @@
 /* SPDX-FileCopyrightText: 2024 Google LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include <pbl/services/voice/transcription.h>
+#include <pebble/services/voice/transcription.h>
 
 // Check that there are no null terminators or special characters in the word
-static bool prv_validate_word(utf8_t *str, uint16_t size) {
+static bool prv_validate_word(uint8_t *str, uint16_t size) {
   for (uint16_t i = 0; i < size; i++) {
-    if ((str[i] < (utf8_t)' ') && (str[i] != '\x08')) {
+    if ((str[i] < (uint8_t)' ') && (str[i] != '\x08')) {
       return false;
     }
   }

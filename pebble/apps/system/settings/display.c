@@ -14,19 +14,22 @@
 #include <pbl/drivers/als.h>
 #include <pbl/i18n/i18n.h>
 #include <pbl/kernel/fatal.h>
-#include <pbl/services/language_pack.h>
-#include <pbl/services/light.h>
+#include <pbl/util/math.h>
 #include <pbl/util/size.h>
 
 #include <applib/app_malloc.h>
 #include <applib/ui/ui.h>
+#include <pebble/services/language_pack.h>
+#include <pebble/services/light.h>
 #include <process_state/app_state/app_state.h>
 #include <resource/language_pack.h>
 #include <shell/prefs.h>
 #include <shell/system_theme.h>
 
 // Forward decl so the parent menu can push the Backlight submenu.
+#ifdef CONFIG_BACKLIGHT
 static void prv_backlight_submenu_push(void);
+#endif
 
 typedef struct SettingsDisplayData {
   SettingsCallbacks callbacks;
@@ -36,13 +39,19 @@ typedef struct SettingsDisplayData {
   const char *language_labels[LANGUAGE_PACK_COUNT + 1];
 } SettingsDisplayData;
 
+#ifdef CONFIG_BACKLIGHT
 typedef struct SettingsBacklightData {
   SettingsCallbacks callbacks;
-  char als_value_buffer[16];         // Buffer for ALS value display
+#ifdef CONFIG_ALS
+  char als_value_buffer[16]; // Buffer for ALS value display
+#endif
   char backlight_percent_buffer[16]; // Buffer for backlight percentage display
   AppTimer *update_timer;            // Timer for live updating debug values
-  bool als_primed;                   // Whether we currently hold a pbl_als_prime() ref
+#ifdef CONFIG_ALS
+  bool als_primed; // Whether we currently hold a pbl_als_prime() ref
+#endif
 } SettingsBacklightData;
+#endif
 
 static void prv_language_menu_select(OptionMenu *option_menu, int selection, void *context) {
   SettingsDisplayData *data = settings_option_menu_get_context((SettingsOptionMenuData *)context);
@@ -116,6 +125,7 @@ static void prv_text_size_menu_push(SettingsDisplayData *data) {
                             data);
 }
 
+#ifdef CONFIG_BACKLIGHT
 // Intensity Settings
 /////////////////////////////
 
@@ -130,13 +140,12 @@ static const char *s_intensity_labels[] = {
 // will round down/up by a %
 static uint8_t prv_get_scaled_brightness(void) {
   return BACKLIGHT_SCALE_GRANULARITY *
-         ((backlight_get_intensity() + BACKLIGHT_SCALE_GRANULARITY - 1) /
-          BACKLIGHT_SCALE_GRANULARITY);
+         PBL_DIV_ROUND_UP(backlight_get_intensity(), BACKLIGHT_SCALE_GRANULARITY);
 }
 
 static int prv_intensity_get_selection_index() {
   const uint8_t intensity = prv_get_scaled_brightness();
-  for (int i = 0; i < (int)ARRAY_LENGTH(s_intensity_values); i++) {
+  for (int i = 0; i < (int)PBL_ARRAY_SIZE(s_intensity_values); i++) {
     if (s_intensity_values[i] == intensity) {
       return i;
     }
@@ -156,9 +165,10 @@ static void prv_intensity_menu_push(SettingsBacklightData *data) {
   };
   const char *title = PBL_IF_RECT_ELSE(pbl_i18n_noop("INTENSITY"), pbl_i18n_noop("Intensity"));
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
-                            ARRAY_LENGTH(s_intensity_labels), true /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_intensity_labels), true /* icons_enabled */,
                             s_intensity_labels, data);
 }
+#endif // CONFIG_BACKLIGHT
 
 #ifdef CONFIG_ORIENTATION_MANAGER
 // Orientation Settings
@@ -192,11 +202,12 @@ static void prv_display_orientation_menu_push(SettingsDisplayData *data) {
 
   const char *title = pbl_i18n_noop("Orientation");
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
-                            ARRAY_LENGTH(s_display_orientation_labels), true,
+                            PBL_ARRAY_SIZE(s_display_orientation_labels), true,
                             s_display_orientation_labels, data);
 }
 #endif
 
+#ifdef CONFIG_BACKLIGHT
 // Timeout Settings
 /////////////////////////////
 
@@ -208,7 +219,7 @@ static const char *s_timeout_labels[] = {
 
 static int prv_timeout_get_selection_index() {
   uint32_t timeout_ms = backlight_get_timeout_ms();
-  for (size_t i = 0; i < ARRAY_LENGTH(s_timeout_values); i++) {
+  for (size_t i = 0; i < PBL_ARRAY_SIZE(s_timeout_values); i++) {
     if (s_timeout_values[i] == timeout_ms) {
       return i;
     }
@@ -228,7 +239,7 @@ static void prv_timeout_menu_push(SettingsBacklightData *data) {
   };
   const char *title = PBL_IF_RECT_ELSE(pbl_i18n_noop("TIMEOUT"), pbl_i18n_noop("Timeout"));
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
-                            ARRAY_LENGTH(s_timeout_labels), true /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_timeout_labels), true /* icons_enabled */,
                             s_timeout_labels, data);
 }
 
@@ -254,7 +265,7 @@ static void prv_touch_wake_menu_push(SettingsBacklightData *data) {
   const char *title =
       PBL_IF_RECT_ELSE(pbl_i18n_noop("WAKE ON TOUCH"), pbl_i18n_noop("Wake on touch"));
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
-                            ARRAY_LENGTH(s_touch_wake_labels), true /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_touch_wake_labels), true /* icons_enabled */,
                             s_touch_wake_labels, data);
 }
 #endif
@@ -282,7 +293,7 @@ static void prv_dynamic_mode_menu_push(SettingsBacklightData *data) {
   const char *title =
       PBL_IF_RECT_ELSE(pbl_i18n_noop("DYNAMIC BACKLIGHT"), pbl_i18n_noop("Dynamic Backlight"));
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
-                            ARRAY_LENGTH(s_dynamic_mode_labels), true /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_dynamic_mode_labels), true /* icons_enabled */,
                             s_dynamic_mode_labels, data);
 }
 #endif
@@ -315,9 +326,10 @@ static void prv_preset_menu_push(SettingsDisplayData *data) {
   };
   const char *title = PBL_IF_RECT_ELSE(pbl_i18n_noop("BACKLIGHT"), pbl_i18n_noop("Backlight"));
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
-                            ARRAY_LENGTH(s_backlight_preset_labels), true /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_backlight_preset_labels), true /* icons_enabled */,
                             s_backlight_preset_labels, data);
 }
+#endif // CONFIG_BACKLIGHT
 
 // Legacy App Mode Settings (Obelix only)
 /////////////////////////////
@@ -338,22 +350,27 @@ static void prv_legacy_app_mode_menu_push(SettingsDisplayData *data) {
   };
   const char *title = pbl_i18n_noop("Legacy App Display");
   settings_option_menu_push(title, OptionMenuContentType_SingleLine, index, &callbacks,
-                            ARRAY_LENGTH(s_legacy_app_mode_labels), false /* icons_enabled */,
+                            PBL_ARRAY_SIZE(s_legacy_app_mode_labels), false /* icons_enabled */,
                             s_legacy_app_mode_labels, data);
 }
 #endif
 
+#ifdef CONFIG_BACKLIGHT
 // Backlight submenu
 //////////////////////////////////////////////////////////////////////////////
 
 enum SettingsBacklightItem {
   SettingsBacklightMode,
+#ifdef CONFIG_ALS
   SettingsBacklightAmbientSensor,
+#endif
 #ifdef CONFIG_DYNAMIC_BACKLIGHT
   SettingsBacklightDynamicIntensity,
 #endif
   SettingsBacklightIntensity,
+#ifdef CONFIG_SENSOR_ACCEL
   SettingsBacklightMotionWake,
+#endif
 #ifdef CONFIG_TOUCH
   SettingsBacklightTouchWake,
 #endif
@@ -399,17 +416,21 @@ static void prv_backlight_select_click_cb(SettingsCallbacks *context, uint16_t r
     case SettingsBacklightMode:
       light_toggle_enabled();
       break;
+#ifdef CONFIG_SENSOR_ACCEL
     case SettingsBacklightMotionWake:
       backlight_set_motion_enabled(!backlight_is_motion_enabled());
       break;
+#endif
 #ifdef CONFIG_TOUCH
     case SettingsBacklightTouchWake:
       prv_touch_wake_menu_push(data);
       break;
 #endif
+#ifdef CONFIG_ALS
     case SettingsBacklightAmbientSensor:
       light_toggle_ambient_sensor_enabled();
       break;
+#endif
 #ifdef CONFIG_DYNAMIC_BACKLIGHT
     case SettingsBacklightDynamicIntensity:
       prv_dynamic_mode_menu_push(data);
@@ -453,16 +474,19 @@ static void prv_backlight_draw_row_cb(SettingsCallbacks *context, GContext *ctx,
         subtitle = pbl_i18n_ctx_noop("DeviceState", "Off");
       }
       break;
+#ifdef CONFIG_SENSOR_ACCEL
     case SettingsBacklightMotionWake:
       title = pbl_i18n_noop("Wake on motion");
       subtitle = backlight_is_motion_enabled() ? pbl_i18n_noop("On") : pbl_i18n_noop("Off");
       break;
+#endif
 #ifdef CONFIG_TOUCH
     case SettingsBacklightTouchWake:
       title = pbl_i18n_noop("Wake on touch");
       subtitle = s_touch_wake_labels[backlight_get_touch_wake()];
       break;
 #endif
+#ifdef CONFIG_ALS
     case SettingsBacklightAmbientSensor:
       title = pbl_i18n_noop("Ambient Sensor");
       if (backlight_is_ambient_sensor_enabled()) {
@@ -474,6 +498,7 @@ static void prv_backlight_draw_row_cb(SettingsCallbacks *context, GContext *ctx,
         subtitle = pbl_i18n_ctx_noop("DeviceState", "Off");
       }
       break;
+#endif
 #ifdef CONFIG_DYNAMIC_BACKLIGHT
     case SettingsBacklightDynamicIntensity:
       title = pbl_i18n_noop("Dynamic Backlight");
@@ -525,12 +550,14 @@ static void prv_backlight_appear_cb(SettingsCallbacks *context) {
     data->update_timer =
         app_timer_register(UPDATE_INTERVAL_MS, prv_backlight_update_timer_cb, data);
   }
+#ifdef CONFIG_ALS
   // Hold the ALS in continuous mode while this submenu is visible so the
   // 500 ms refresh tick doesn't pay a full integration time per read.
   if (!data->als_primed) {
     pbl_als_prime(ALS);
     data->als_primed = true;
   }
+#endif
 }
 
 static void prv_backlight_hide_cb(SettingsCallbacks *context) {
@@ -539,10 +566,12 @@ static void prv_backlight_hide_cb(SettingsCallbacks *context) {
     app_timer_cancel(data->update_timer);
     data->update_timer = nullptr;
   }
+#ifdef CONFIG_ALS
   if (data->als_primed) {
     pbl_als_release(ALS);
     data->als_primed = false;
   }
+#endif
 }
 
 static void prv_backlight_deinit_cb(SettingsCallbacks *context) {
@@ -551,10 +580,12 @@ static void prv_backlight_deinit_cb(SettingsCallbacks *context) {
     app_timer_cancel(data->update_timer);
     data->update_timer = nullptr;
   }
+#ifdef CONFIG_ALS
   if (data->als_primed) {
     pbl_als_release(ALS);
     data->als_primed = false;
   }
+#endif
   pbl_i18n_free_all(data);
   app_free(data);
 }
@@ -577,13 +608,16 @@ static void prv_backlight_submenu_push(void) {
       settings_window_create_with_title(SettingsMenuItemDisplay, title, &data->callbacks);
   app_window_stack_push(window, true /* animated */);
 }
+#endif // CONFIG_BACKLIGHT
 
 // Display top-level menu
 //////////////////////////////////////////////////////////////////////////////
 
 enum SettingsDisplayItem {
+#ifdef CONFIG_BACKLIGHT
   SettingsDisplayBacklight,
   SettingsDisplayBacklightSettings,
+#endif
 #ifdef CONFIG_TOUCH
   SettingsDisplayTouchNav,
   SettingsDisplayTouchNavMenus,
@@ -600,11 +634,13 @@ enum SettingsDisplayItem {
 };
 
 static bool prv_display_item_is_visible(uint16_t item) {
+#ifdef CONFIG_BACKLIGHT
   // The full backlight submenu only shows for the Advanced backlight mode;
   // the presets cover everything it contains.
   if (item == SettingsDisplayBacklightSettings) {
     return backlight_get_preset() == BacklightPreset_Advanced;
   }
+#endif
 #ifdef CONFIG_TOUCH
   // The Touch Navigation row (native menu gestures) only has an effect while the master Touch
   // switch is on.
@@ -631,12 +667,14 @@ static uint16_t prv_display_item_from_row(uint16_t row) {
 
 static void prv_display_select_click_cb(SettingsCallbacks *context, uint16_t row) {
   switch (prv_display_item_from_row(row)) {
+#ifdef CONFIG_BACKLIGHT
     case SettingsDisplayBacklight:
       prv_preset_menu_push((SettingsDisplayData *)context);
       break;
     case SettingsDisplayBacklightSettings:
       prv_backlight_submenu_push();
       break;
+#endif
 #ifdef CONFIG_TOUCH
     case SettingsDisplayTouchNav:
       // The master "Touch" row IS the global touch kill switch:
@@ -676,6 +714,7 @@ static void prv_display_draw_row_cb(SettingsCallbacks *context, GContext *ctx,
   const char *title = nullptr;
   const char *subtitle = nullptr;
   switch (prv_display_item_from_row(row)) {
+#ifdef CONFIG_BACKLIGHT
     case SettingsDisplayBacklight:
       title = pbl_i18n_noop("Backlight");
       subtitle = backlight_is_enabled() ? s_backlight_preset_labels[backlight_get_preset()]
@@ -684,6 +723,7 @@ static void prv_display_draw_row_cb(SettingsCallbacks *context, GContext *ctx,
     case SettingsDisplayBacklightSettings:
       title = pbl_i18n_noop("Backlight Settings");
       break;
+#endif
 #ifdef CONFIG_TOUCH
     case SettingsDisplayTouchNav:
       title = pbl_i18n_noop("Touch");

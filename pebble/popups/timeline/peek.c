@@ -7,8 +7,6 @@
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/time.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/compositor/compositor.h>
-#include <pbl/services/time.h>
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
 #include <pbl/util/units.h>
@@ -21,6 +19,8 @@
 #include <kernel/event_loop.h>
 #include <kernel/ui/kernel_ui.h>
 #include <kernel/ui/modals/modal_manager.h>
+#include <pebble/services/compositor/compositor.h>
+#include <pebble/services/time.h>
 #include <popups/system_obstruction.h>
 #include <process_management/app_manager.h>
 #include <shell/prefs.h>
@@ -42,7 +42,7 @@ static unsigned int prv_get_concurrent_height(unsigned int num_concurrent) {
 }
 
 unsigned int timeline_peek_get_concurrent_height(unsigned int num_concurrent) {
-  return prv_get_concurrent_height(MIN(num_concurrent, TIMELINE_PEEK_MAX_CONCURRENT));
+  return prv_get_concurrent_height(PBL_MIN(num_concurrent, TIMELINE_PEEK_MAX_CONCURRENT));
 }
 
 static void prv_draw_background(GContext *ctx, const GRect *frame_orig, unsigned int num_concurrent,
@@ -99,8 +99,9 @@ void timeline_peek_draw_background(GContext *ctx, const GRect *frame, unsigned i
 static void prv_timeline_peek_update_proc(Layer *layer, GContext *ctx) {
   TimelinePeek *peek = (TimelinePeek *)layer;
   const unsigned int num_concurrent =
-      peek->peek_layout ? MIN(peek->peek_layout->info.num_concurrent, TIMELINE_PEEK_MAX_CONCURRENT)
-                        : 0;
+      peek->peek_layout
+          ? PBL_MIN(peek->peek_layout->info.num_concurrent, TIMELINE_PEEK_MAX_CONCURRENT)
+          : 0;
   // Match the side the cached layout was built for, not the live preference
   const bool icon_on_right =
       peek->peek_layout ? peek->peek_layout->icon_on_right : action_bar_layer_is_on_right();
@@ -177,7 +178,7 @@ static bool prv_is_upscaled_app(void) {
   if (app_framebuffer_size.h == PBL_DISPLAY_HEIGHT) {
     return false; // Native app, not upscaled
   }
-#if defined(CONFIG_APP_SCALING) && !defined(CONFIG_RECOVERY_FW)
+#if defined(CONFIG_APP_SCALING) && defined(CONFIG_SHELL_PREFS)
   // On platforms that support scaling mode, check the preference
   return shell_prefs_get_legacy_app_render_mode() >= LegacyAppRenderMode_ScalingNearest;
 #else
@@ -208,7 +209,7 @@ static int16_t prv_scale_y_to_framebuffer(int16_t display_y) {
   // From display coordinates to framebuffer coordinates, through where the app is shown
   const GRect frame = compositor_get_scaled_app_frame(app_framebuffer_size);
   const int16_t y = ((display_y - frame.origin.y) * app_framebuffer_size.h) / frame.size.h;
-  return CLIP(y, 0, app_framebuffer_size.h);
+  return PBL_CLAMP(y, 0, app_framebuffer_size.h);
 }
 
 static int16_t prv_compose_obstruction_y(int16_t peek_y) {
@@ -334,7 +335,7 @@ static const int32_t s_extended_moook_out[] = {
 };
 static const MoookConfig s_extended_moook_out_config = {
   .frames_out = s_extended_moook_out,
-  .num_frames_out = ARRAY_LENGTH(s_extended_moook_out),
+  .num_frames_out = PBL_ARRAY_SIZE(s_extended_moook_out),
   .no_bounce_back = true,
 };
 
@@ -367,7 +368,7 @@ static Animation *prv_create_transition_adding_concurrent(TimelinePeek *peek, Pe
 static const int32_t s_custom_moook_in[] = {0, 1, INTERPOLATE_MOOOK_BOUNCE_BACK};
 static const MoookConfig s_custom_moook_in_config = {
   .frames_in = s_custom_moook_in,
-  .num_frames_in = ARRAY_LENGTH(s_custom_moook_in),
+  .num_frames_in = PBL_ARRAY_SIZE(s_custom_moook_in),
 };
 
 static int64_t prv_interpolate_custom_moook_in(AnimationProgress progress, int64_t from,
@@ -504,13 +505,13 @@ void timeline_peek_dismiss(void) {
     return;
   }
   TimelineItem *item = peek->peek_layout->item;
-  const status_t rv = pin_db_set_status_bits(&item->header.id, TimelineItemStatusDismissed);
-  if (rv == S_SUCCESS) {
+  const int rv = pin_db_set_status_bits(&item->header.id, TimelineItemStatusDismissed);
+  if (rv == 0) {
     timeline_event_refresh();
   } else {
     char uuid_buffer[UUID_STRING_BUFFER_LENGTH];
     uuid_to_string(&item->header.id, uuid_buffer);
-    PBL_LOG_WRN("Failed to dismiss Timeline Peek event %s (status: %" PRIi32 ")", uuid_buffer, rv);
+    PBL_LOG_WRN("Failed to dismiss Timeline Peek event %s (status: %d)", uuid_buffer, rv);
   }
 }
 
@@ -584,10 +585,10 @@ void timeline_peek_handle_peek_event(PebbleTimelinePeekEvent *event) {
   }
   TimelineItem item = {};
   if (show) {
-    const status_t rv = pin_db_get(event->item_id, &item);
+    const int rv = pin_db_get(event->item_id, &item);
     // We failed to read the pin since it may have been deleted immediately. We will probably
     // momentarily recover from another peek event resulting from the delete.
-    show = (rv == S_SUCCESS);
+    show = (rv == 0);
   }
   if (show) {
     timeline_peek_set_item(&item, started, event->num_concurrent, event->is_first_event,

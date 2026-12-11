@@ -5,6 +5,7 @@
 
 #include <pbl/board/partitions.h>
 #include <pbl/drivers/flash.h>
+#include <pbl/kernel/build_id.h>
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/kernel/work.h>
@@ -12,9 +13,6 @@
 #include <pbl/util/build_id.h>
 #include <pbl/util/size.h>
 #include <pbl/util/string.h>
-
-#include <syscall/syscall.h>
-#include <system/version.h>
 
 // Notes:
 //
@@ -263,7 +261,7 @@ static void prv_allocate_page_for_use(void) {
   s_curr_state.log_chunk_id++;
 
   size_t len;
-  const uint8_t *build_id = version_get_build_id(&len);
+  const uint8_t *build_id = pbl_build_id_get(&len);
   memcpy(hdr.build_id, build_id, sizeof(hdr.build_id));
 
   pbl_flash_write(FLASH, s_curr_state.page_start_addr, (uint8_t *)&hdr, sizeof(hdr));
@@ -413,9 +411,9 @@ static void prv_dump_log_system_cb(void *context) {
 
     // use the read buffer to also hold build id str. Each byte of the build ID requires 2
     // characters.
-    const int off =
-        MEMBER_SIZE(DumpLogState, msg_buf) - 2 * MEMBER_SIZE(FlashLoggingHeader, build_id) - 1;
-    uint8_t build_id[MEMBER_SIZE(FlashLoggingHeader, build_id)];
+    const int off = PBL_SIZEOF_FIELD(DumpLogState, msg_buf) -
+                    2 * PBL_SIZEOF_FIELD(FlashLoggingHeader, build_id) - 1;
+    uint8_t build_id[PBL_SIZEOF_FIELD(FlashLoggingHeader, build_id)];
     uint32_t build_id_addr = flash_addr + offsetof(FlashLoggingHeader, build_id);
 
     pbl_flash_read(FLASH, build_id_addr, (uint8_t *)build_id, sizeof(build_id));

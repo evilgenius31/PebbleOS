@@ -19,7 +19,7 @@ typedef enum {
 #endif
   MfgTestId_Backlight,
   MfgTestId_Accel,
-#ifdef CONFIG_MAG
+#ifdef CONFIG_SENSOR_MAG
   MfgTestId_Mag,
 #endif
 #ifdef CONFIG_SPEAKER
@@ -30,7 +30,7 @@ typedef enum {
 #endif
   MfgTestId_ALS,
   MfgTestId_Vibration,
-#if defined(CONFIG_BOARD_OBELIX) && defined(CONFIG_MFG)
+#ifdef CONFIG_MFG_HRM_CTR_LEAKAGE
   MfgTestId_HrmCtrLeakage,
 #endif
   MfgTestId_ProgramColor,

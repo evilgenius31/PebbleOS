@@ -3,9 +3,10 @@
 
 #include <pbl/kernel/delay.h>
 #include <pbl/kernel/thread.h>
-#include <pbl/services/boot_splash.h>
 
-#if defined(CONFIG_PBLBOOT) || defined(CONFIG_QEMU) || defined(CONFIG_SOC_POSIX)
+#include <pebble/services/boot_splash.h>
+
+#ifndef CONFIG_BOOT_ASTERIX
 
 #include "splash.xbm"
 
@@ -21,8 +22,8 @@ enum splash_color {
   SPLASH_COLOR_LGRAY,
 };
 
-// ARGB2222 values of the splash colors
-static const uint8_t s_argb2222[] = {
+// XRGB2222 values of the splash colors
+static const uint8_t s_xrgb2222[] = {
   [SPLASH_COLOR_WHITE] = 0xFF,
   [SPLASH_COLOR_BLACK] = 0xC0,
   [SPLASH_COLOR_LGRAY] = 0xEA,
@@ -46,7 +47,7 @@ static uint32_t prv_pitch(void) {
   const struct pbl_display_props *props = pbl_display_get_props(DISPLAY);
 
   if (props->format == PBL_DISPLAY_FORMAT_MONO) {
-    return ROUND_TO_MOD_CEIL(props->width, 32U) / 8U;
+    return PBL_ROUNDUP(props->width, 32U) / 8U;
   }
 
   return props->width;
@@ -76,7 +77,7 @@ static void prv_set_pixel(const struct pbl_display_buffer *fb, int16_t x, int16_
       row[x / 8] |= 1U << (x % 8);
     }
   } else {
-    row[x] = s_argb2222[color];
+    row[x] = s_xrgb2222[color];
   }
 }
 
@@ -84,7 +85,7 @@ static void prv_clear(const struct pbl_display_buffer *fb) {
   const struct pbl_display_props *props = pbl_display_get_props(DISPLAY);
 
   memset(fb->data,
-         (props->format == PBL_DISPLAY_FORMAT_MONO) ? 0xFF : s_argb2222[SPLASH_COLOR_WHITE],
+         (props->format == PBL_DISPLAY_FORMAT_MONO) ? 0xFF : s_xrgb2222[SPLASH_COLOR_WHITE],
          prv_fb_bytes());
 }
 
@@ -181,7 +182,7 @@ static void prv_boot_splash_task(void *param) {
 }
 
 void boot_splash_start(void) {
-  if (pbl_device_init(&DISPLAY->dev) != 0) {
+  if (pbl_display_init(DISPLAY) != 0) {
     return;
   }
 
@@ -231,7 +232,7 @@ void boot_splash_stop(void) {
   }
 }
 
-#else // Everything else
+#else // The asterix bootloader shows the splash
 
 void boot_splash_start(void) {
   // No-op on platforms where the bootloader handles the splash

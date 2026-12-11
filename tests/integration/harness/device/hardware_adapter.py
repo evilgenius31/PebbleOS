@@ -7,6 +7,7 @@ import shlex
 import subprocess
 import time
 
+from harness.build import FIRMWARE
 from harness.device import DeviceAdapter
 from harness.errors import HarnessError
 
@@ -20,6 +21,9 @@ POWER_OFF_S = 1.0
 REPOWERED_ATTEMPTS = 3
 # The smallest erasable unit, all a slot header needs.
 SLOT_HEADER_SIZE = 0x1000
+# How long a USB console may take to come back after the watch resets.
+CONSOLE_RETURN_S = 15.0
+CONSOLE_RETRY_S = 0.25
 
 
 class HardwareAdapter(DeviceAdapter):
@@ -43,23 +47,49 @@ class HardwareAdapter(DeviceAdapter):
         if self.config.flash_command:
             return shlex.split(self.config.flash_command)
         command = ["pbl", "-b", self.build.path, "run"]
-        if self.build.variant != "prf":
+        if self.build.application != FIRMWARE:
+            # Another application has neither resources nor slots
+            pass
+        elif self.build.variant != "prf":
             command.append("--resources")
+        elif not self._has_slots:
+            command.append("--provision")
         if self.config.serial:
             command += ["--tty", self.config.serial[0]]
         return command
 
     def connect(self):
-        self._hold_console()
-        super().connect()
+        """Open the connections. A USB console goes away while the watch
+        resets and comes back as it boots: it is retried meanwhile."""
+        import serial
+
+        deadline = time.monotonic() + CONSOLE_RETURN_S
+        while True:
+            try:
+                self._hold_console()
+                super().connect()
+                return
+            except (OSError, serial.SerialException):
+                self._release_console()
+                if time.monotonic() > deadline:
+                    raise
+                time.sleep(CONSOLE_RETRY_S)
 
     def _hold_console(self):
         """Keep the debug port open, RTS released, while the harness runs.
         RTS resets the watch, and the OS asserts it whenever the port is
         first opened: without this, every reconnect restarted the watch."""
-        if self._console_holder is not None or not self.config.serial:
+        if not self.config.serial:
             return
         import serial
+
+        if self._console_holder is not None:
+            try:
+                # A USB console that went away leaves the port dead
+                _ = self._console_holder.in_waiting
+                return
+            except (OSError, serial.SerialException):
+                self._release_console()
 
         holder = serial.Serial()
         holder.port = self.config.serial[0]
@@ -69,7 +99,10 @@ class HardwareAdapter(DeviceAdapter):
 
     def _release_console(self):
         if self._console_holder is not None:
-            self._console_holder.close()
+            try:
+                self._console_holder.close()
+            except OSError:
+                pass
             self._console_holder = None
 
     def _run_repowered(self, command, what):
@@ -104,8 +137,15 @@ class HardwareAdapter(DeviceAdapter):
                 )
         raise HarnessError(f"{what} failed ({result.returncode}); see {log}")
 
+    @property
+    def _has_slots(self):
+        """Whether the bootloader boots the firmware from slots, falling back
+        to PRF, rather than copying the firmware or PRF into place, which
+        flashing PRF with --provision sets up."""
+        return bool(self.build.config.get("CONFIG_BOOT_PBLBOOT"))
+
     def flash(self):
-        if self.build.variant == "prf":
+        if self.build.variant == "prf" and self._has_slots:
             self.invalidate_firmware_slots()
         self._run_repowered(self._flash_command(), "flash")
 
@@ -132,9 +172,12 @@ class HardwareAdapter(DeviceAdapter):
         """Boot PRF again, e.g. after a test installed the normal firmware."""
         # The runner may need the serial port the connections hold.
         self.disconnect()
-        self.invalidate_firmware_slots()
-        if not self._hard_reset():
-            raise HarnessError("booting PRF needs a power supply")
+        if self._has_slots:
+            self.invalidate_firmware_slots()
+            if not self._hard_reset():
+                raise HarnessError("booting PRF needs a power supply")
+        else:
+            self._run_repowered(self._flash_command(), "flash")
         self.connect()
         self.wait_ready()
 

@@ -140,7 +140,7 @@ typedef enum {
 // sdk.major:0x5 .minor:0x3e -- Update Connection Service APIs (rev 66)
 // sdk.major:0x5 .minor:0x3f -- Enabled support for 8K App Messages (rev 67)
 // sdk.major:0x5 .minor:0x40 -- Allow disabling of error dialogs for the voice API (rev 68)
-// sdk.major:0x5 .minor:0x41 -- DEG_TO_TRIGANGLE (rev 69)
+// sdk.major:0x5 .minor:0x41 -- PBL_DEG_TO_TRIGANGLE (rev 69)
 // sdk.major:0x5 .minor:0x42 -- Export gbitmap_get_data_row_info (rev 70)
 // sdk.major:0x5 .minor:0x43 -- Export ContentIndicator (rev 71)
 // sdk.major:0x5 .minor:0x45 -- Export grect_inset (rev 73)
@@ -188,9 +188,15 @@ typedef enum {
 // sdk.major:0x5 .minor:0x70 -- Add per-bar action bar Left-Handed Mode placement (rev 114)
 // sdk.major:0x5 .minor:0x71 -- Apps using health must declare Health (rev 114, no API change)
 // sdk.major:0x5 .minor:0x72 -- Add notification count service (rev 115)
+// sdk.major:0x5 .minor:0x73 -- Add platform_has_feature() (rev 116)
+// sdk.major:0x5 .minor:0x74 -- Add the pressure service (rev 117)
+// sdk.major:0x5 .minor:0x75 -- Add platform_display_is_round() and platform_display_is_color() (rev
+// 118)
+// sdk.major:0x5 .minor:0x76 -- Add layer_get_safe_bounds() (rev 119)
+// sdk.major:0x5 .minor:0x77 -- Add platform_get_type() (rev 120)
 
 #define PROCESS_INFO_CURRENT_SDK_VERSION_MAJOR 0x5
-#define PROCESS_INFO_CURRENT_SDK_VERSION_MINOR 0x72
+#define PROCESS_INFO_CURRENT_SDK_VERSION_MINOR 0x77
 
 // The first SDK to ship with 2.x APIs
 #define PROCESS_INFO_FIRST_2X_SDK_VERSION_MAJOR 0x4
@@ -226,8 +232,8 @@ int version_compare(Version a, Version b);
 
 //! @internal
 // WARNING: changes in this struct must be reflected in:
-// - sdk/tools/inject_metadata.py
-// - tools/app_header.py
+// - pebble/sdk/tools/inject_metadata.py
+// - pebble/tools/app_header.py
 // - iOS/PebblePrivateKit/PebblePrivateKit/PBBundle.m
 typedef struct PBL_PACKED {
   char header[8];          //!< Sentinal value, should always be 'PBLAPP'
@@ -282,24 +288,35 @@ typedef struct PBL_PACKED {
 //! What the platform a process was built for is like. It follows the GNU build ID note, which
 //! follows PebbleProcessInfo, so neither moves; PROCESS_INFO_HAS_PLATFORM_INFO says it is there.
 // WARNING: changes in this struct must be reflected in:
-// - tools/generate_appinfo.py
+// - pebble/tools/generate_appinfo.py
 typedef struct PBL_PACKED {
   uint8_t version; //!< PROCESS_PLATFORM_INFO_VERSION
   //! Size of the record in bytes. Fields are only added at the end, so a reader skips those it
   //! does not know.
   uint8_t length;
-  uint8_t abi;             //!< PebblePlatformAbi, in pebble_process_md.h
-  uint8_t display_shape;   //!< PebblePlatformDisplayShape
-  uint16_t display_width;  //!< In pixels
-  uint16_t display_height; //!< In pixels
+  uint8_t abi;           //!< PebblePlatformAbi, in pebble_process_md.h
+  uint8_t display_shape; //!< PebblePlatformDisplayShape
+  //! In pixels. Of a flexible process, the largest display it draws to: 0 for any
+  uint16_t display_width;
+  uint16_t display_height; //!< As display_width
   uint32_t features;       //!< Bitwise OR of PebblePlatformFeature
   uint16_t app_memory_kib; //!< Memory the process needs for its code and heap, in KiB
-  //! Bits of colour a pixel has: 1 on a black and white display, 6 for 64 colours
+  //! Bits of colour a pixel has: 1 on a black and white display, 6 for 64 colours, 0 for a
+  //! flexible process built for both
   uint8_t display_color_depth;
-  uint8_t reserved; //!< Zero
+  uint8_t flags; //!< Bitwise OR of PROCESS_PLATFORM_INFO_FLAG_*
 } PebblePlatformInfo;
 
 #define PROCESS_PLATFORM_INFO_VERSION 1
+
+//! The process is built for every display of its shape and colour depth: its display size is the
+//! largest it draws to, and its features are those it cannot run without.
+#define PROCESS_PLATFORM_INFO_FLAG_FLEXIBLE (1 << 0)
+
+//! The process works with any of a set of resource packs, which whatever installs it picks from
+//! by the watch's display. Its resource_timestamp is the ID of the set, which each pack of it has
+//! for a timestamp, and its resource_crc is that of one of them only.
+#define PROCESS_PLATFORM_INFO_FLAG_RESOURCE_SET (1 << 1)
 
 //! The app CRC runs from here to the end of the image. It is the end of the 0x10.0x00 header, so
 //! the CRC takes in load_size_hi and virtual_size_hi, and every struct version checks the same

@@ -60,7 +60,7 @@ jobs:
       contents: read
 
     container:
-      image: ghcr.io/coredevices/pebbleos-docker:v16
+      image: ghcr.io/coredevices/pebbleos-docker:v21
 
     strategy:
       fail-fast: false
@@ -77,6 +77,12 @@ jobs:
             variant: normal
           - watch: obelix
             board: obelix@pvt
+            variant: prf
+          - watch: asterix
+            board: asterix
+            variant: normal
+          - watch: asterix
+            board: asterix
             variant: prf
 
     steps:
@@ -121,9 +127,10 @@ jobs:
             build/.config
             build/pebbleos.elf
             build/pebbleos.hex
+            build/pebbleos.bin
             build/system_resources.pbpack
             build/log.dict.json
-            build/generated/include/devicetree/partitions.h
+            build/generated/include/pbl/devicetree/partitions.h
             build/normal_*.pbz
 
   test:
@@ -150,6 +157,12 @@ jobs:
           - watch: obelix
             board: obelix@pvt
             variant: prf
+          - watch: asterix
+            board: asterix
+            variant: normal
+          - watch: asterix
+            board: asterix
+            variant: prf
 
     steps:
       - name: Checkout
@@ -162,17 +175,19 @@ jobs:
       - name: Set up Python
         run: |
           rm -rf .venv
-          /opt/homebrew/bin/python3.14 -m venv .venv
+          python3 -m venv .venv
           .venv/bin/pip install -U pip
           .venv/bin/pip install -r requirements.txt
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
 
       - name: Set up sftool
+        if: matrix.watch != 'asterix'
+        shell: bash
         run: |
           version=$(cat SDK_VERSION)
           sdk="$HOME/.cache/hw-itest/pebbleos-sdk-$version"
           if [ ! -x "$sdk/sftool/sftool" ]; then
-            curl -LsSf "https://github.com/coredevices/PebbleOS-SDK/releases/download/v$version/pebbleos-sdk-installer.sh" |
+            curl -LsSf --retry 5 --retry-all-errors "https://github.com/coredevices/PebbleOS-SDK/releases/download/v$version/pebbleos-sdk-installer.sh" |
               sh -s -- --version "$version" --prefix "$sdk" --defaults --force
           fi
           echo "$sdk/sftool" >> "$GITHUB_PATH"
@@ -189,6 +204,9 @@ jobs:
         with:
           name: itest-build-${{ matrix.watch }}-normal
           path: build-main
+
+      - name: Take the power supply
+        run: pbl power off --lab "$HOME/pebble-lab.yaml"
 
       - name: Integration tests
         env:

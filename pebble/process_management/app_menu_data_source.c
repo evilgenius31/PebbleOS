@@ -9,13 +9,13 @@
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/malloc.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/process_management/app_order_storage.h>
 #include <pbl/util/size.h>
 #include <pbl/util/testing.h>
 
 #include <applib/app_malloc.h>
 #include <applib/ui/menu_layer.h>
 #include <apps/system_app_ids.h>
+#include <pebble/services/process_management/app_order_storage.h>
 #include <process_management/app_manager.h>
 #include <resource/resource_ids.auto.h>
 #include <syscall/syscall.h>
@@ -46,8 +46,6 @@ static const struct {
   AppInstallId install_id;
   bool move_on_activity;
 } s_override_table[] = {
-  {APP_ID_SPORTS, false},
-  {APP_ID_GOLF, false},
 #ifdef APP_ID_WORKOUT
   {APP_ID_WORKOUT, true},
 #endif
@@ -57,7 +55,7 @@ static const struct {
 // Returns 0 if not in table. Otherwise, returns the rank in `s_override_table`. Rank is
 // where the lowest index returns the highest rank
 static int prv_override_index(AppInstallId app_id) {
-  const uint32_t num_overrides = ARRAY_LENGTH(s_override_table);
+  const uint32_t num_overrides = PBL_ARRAY_SIZE(s_override_table);
   for (uint32_t i = 0; i < num_overrides; i++) {
     AppInstallId cur_id = s_override_table[i].install_id;
     if (cur_id == app_id) {
@@ -154,7 +152,7 @@ static void prv_sorted_add(AppMenuDataSource *source, AppMenuNode *menu_node) {
     menu_node->storage_order = AppMenuStorageOrder_SettingsDefaultOrder;
   }
 
-  source->list = (AppMenuNode *)list_sorted_add(&source->list->node, &menu_node->node,
+  source->list = (AppMenuNode *)list_sorted_add((ListNode *)source->list, &menu_node->node,
                                                 prv_app_node_comparator, true /* ascending */);
 }
 
@@ -176,7 +174,6 @@ void prv_alert_data_source_changed(AppMenuDataSource *data_source) {
 
 static void prv_do_app_added(AppMenuDataSource *source, AppInstallId install_id);
 static void prv_do_app_removed(AppMenuDataSource *source, AppInstallId install_id);
-static void prv_do_app_icon_name_updated(AppMenuDataSource *source, AppInstallId install_id);
 static void prv_do_app_db_cleared(AppMenuDataSource *source);
 
 void prv_handle_app_event(void *data) {
@@ -190,9 +187,6 @@ void prv_handle_app_event(void *data) {
       break;
     case APP_REMOVED:
       prv_do_app_removed(source, install_id);
-      break;
-    case APP_ICON_NAME_UPDATED:
-      prv_do_app_icon_name_updated(source, install_id);
       break;
     case APP_DB_CLEARED:
       prv_do_app_db_cleared(source);
@@ -247,35 +241,6 @@ static void prv_do_app_removed(AppMenuDataSource *source, AppInstallId install_i
 static void prv_app_removed_callback(const AppInstallId install_id, void *data) {
   AppMenuDataSource *data_source = data;
   prv_send_callback_to_app(data_source, install_id, APP_REMOVED);
-}
-
-//! Must be run from the app task
-static void prv_do_app_icon_name_updated(AppMenuDataSource *source, AppInstallId install_id) {
-  AppInstallEntry entry;
-  if (!app_install_get_entry_for_install_id(install_id, &entry)) {
-    return;
-  }
-
-  AppMenuNode *node = prv_find_node_with_install_id(install_id, source);
-  if (prv_is_app_filtered_out(&entry, source)) {
-    if (node == nullptr) {
-      // Changed and still excluded:
-      return;
-    }
-    // Changed and is now excluded:
-    prv_unload_node(source, node);
-  } else {
-    // Changed and is now included:
-    if (node == nullptr) {
-      add_app_with_install_id(&entry, source);
-    }
-  }
-  prv_alert_data_source_changed(source);
-}
-
-static void prv_app_icon_name_updated_callback(const AppInstallId install_id, void *data) {
-  AppMenuDataSource *data_source = data;
-  prv_send_callback_to_app(data_source, install_id, APP_ICON_NAME_UPDATED);
 }
 
 //! Must be run from the app task
@@ -391,15 +356,9 @@ static void add_app_with_install_id(const AppInstallEntry *entry, AppMenuDataSou
     .record_order = entry->record_order,
   };
 
-  uint8_t len;
-  const char *app_name = app_install_get_custom_app_name(node->install_id);
-  if (!app_name) {
-    app_name = entry->name;
-  }
-
-  len = strlen(app_name) + 1;
+  const size_t len = strlen(entry->name) + 1;
   node->name = app_malloc_check(len);
-  strncpy(node->name, app_name, len);
+  strncpy(node->name, entry->name, len);
 
   prv_sorted_add(source, node);
 }
@@ -451,7 +410,6 @@ void app_menu_data_source_init(AppMenuDataSource *source,
     [APP_AVAILABLE] = prv_app_added_callback,
     [APP_REMOVED] = prv_app_removed_callback,
     [APP_UPGRADED] = prv_app_removed_callback,
-    [APP_ICON_NAME_UPDATED] = prv_app_icon_name_updated_callback,
     [APP_DB_CLEARED] = prv_app_db_cleared_callback,
   };
   source->app_install_callback_node = (struct AppInstallCallbackNode){

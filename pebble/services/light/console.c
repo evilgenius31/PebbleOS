@@ -6,10 +6,11 @@
 
 #include <pbl/drivers/als.h>
 #include <pbl/kernel/delay.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/light.h>
-#include <pbl/services/time.h>
 #include <pbl/shell/shell.h>
+
+#include <pebble/services/clock.h>
+#include <pebble/services/light.h>
+#include <pebble/services/time.h>
 
 #if defined(CONFIG_BACKLIGHT_SHELL) && defined(CONFIG_BACKLIGHT_HAS_COLOR)
 #include <errno.h>
@@ -25,18 +26,19 @@
 #include <string.h>
 
 #include <pbl/drivers/watchdog.h>
-#include <pbl/services/compositor/compositor.h>
-#include <pbl/services/compositor/compositor_display.h>
 #include <pbl/task_wdt/task_wdt.h>
 
 #include <applib/graphics/framebuffer.h>
 #include <applib/ui/animation_private.h>
 #include <kernel/event_loop.h>
+#include <pebble/services/compositor/compositor.h>
+#include <pebble/services/compositor/compositor_display.h>
 #include <services/light/als_screen_compensation.h>
 #endif
 
+#ifdef CONFIG_ALS
 PBL_SHELL_SUBCMD_SET_CREATE(sub_als);
-PBL_SHELL_CMD_REGISTER(als, sub_als, "Ambient light sensor", nullptr);
+PBL_SHELL_SUBCMD_ADD(sub_pebble, als, sub_als, "Ambient light sensor", nullptr, 0, 0);
 
 static int prv_cmd_als_read(const struct pbl_shell *sh, size_t argc, char **argv) {
   uint32_t level;
@@ -53,12 +55,16 @@ static int prv_cmd_als_read(const struct pbl_shell *sh, size_t argc, char **argv
 }
 
 PBL_SHELL_SUBCMD_ADD(sub_als, read, nullptr, "Read the raw light level", prv_cmd_als_read, 0, 0);
+#endif
 
-#ifndef CONFIG_RECOVERY_FW
+#ifdef CONFIG_SHELL_PREFS
 // Let the sensor settle after a backlight-off transition before reading.
 #define ALS_LUX_SETTLE_MS (250)
 
 #ifdef CONFIG_BACKLIGHT_SHELL
+PBL_SHELL_SUBCMD_SET_CREATE(sub_pebble_backlight);
+PBL_SHELL_SUBCMD_ADD(sub_pebble, backlight, sub_pebble_backlight, "Backlight", nullptr, 0, 0);
+
 static int prv_cmd_backlight_test(const struct pbl_shell *sh, size_t argc, char **argv) {
 #if defined(CONFIG_ALS_SCREEN_COMPENSATION)
   // Print raw, region luminance, and the corrected value to sanity-check the
@@ -69,7 +75,7 @@ static int prv_cmd_backlight_test(const struct pbl_shell *sh, size_t argc, char 
   const uint16_t lum_q8 = als_compensation_sample_luminance();
   const uint32_t corr = als_compensation_apply(raw, lum_q8, CONFIG_ALS_BLACK_SCALE_Q8);
   pbl_shell_print(sh, "als raw: %" PRIu32 " lum_q8: %" PRIu16 " corr: %" PRIu32, raw, lum_q8, corr);
-#else
+#elif defined(CONFIG_ALS)
   uint32_t level = 0U;
 
   (void)pbl_als_read(ALS, &level);
@@ -80,7 +86,7 @@ static int prv_cmd_backlight_test(const struct pbl_shell *sh, size_t argc, char 
   return 0;
 }
 
-PBL_SHELL_SUBCMD_ADD(sub_backlight, test, nullptr, "Turn the light on and print its state",
+PBL_SHELL_SUBCMD_ADD(sub_pebble_backlight, test, nullptr, "Turn the light on and print its state",
                      prv_cmd_backlight_test, 0, 0);
 #endif
 
@@ -121,11 +127,12 @@ static int prv_cmd_backlight_day_night(const struct pbl_shell *sh, size_t argc, 
   return 0;
 }
 
-PBL_SHELL_SUBCMD_ADD(sub_backlight, daynight, nullptr,
+PBL_SHELL_SUBCMD_ADD(sub_pebble_backlight, daynight, nullptr,
                      "Test the day/night color switch <start|status|off>",
                      prv_cmd_backlight_day_night, 2, 0);
 #endif
 
+#ifdef CONFIG_ALS
 // Print raw, compensated, and lux values in one shot. Forces the backlight off
 // for the read: the light service suspends ALS sampling while the LED is on,
 // so a reading taken then would be a stale cached value.
@@ -153,6 +160,7 @@ static int prv_cmd_als_lux(const struct pbl_shell *sh, size_t argc, char **argv)
 
 PBL_SHELL_SUBCMD_ADD(sub_als, lux, nullptr, "Read raw, compensated and lux values", prv_cmd_als_lux,
                      0, 0);
+#endif // CONFIG_ALS
 
 #if defined(CONFIG_ALS_SCREEN_COMPENSATION)
 
@@ -202,7 +210,9 @@ static uint32_t prv_als_read_raw_avg(uint8_t n) {
 
     (void)pbl_als_read(ALS, &level);
     sum += level;
-    watchdog_feed();
+#ifdef CONFIG_WATCHDOG
+    (void)pbl_watchdog_feed(WATCHDOG);
+#endif
     pbl_task_wdt_feed_all();
     pbl_sleep_ms(30);
   }
@@ -255,5 +265,5 @@ static int prv_cmd_als_curve(const struct pbl_shell *sh, size_t argc, char **arg
 PBL_SHELL_SUBCMD_ADD(sub_als, curve, nullptr, "Measure the screen transmittance curve",
                      prv_cmd_als_curve, 0, 0);
 #endif // CONFIG_ALS_SCREEN_COMPENSATION
-#endif // CONFIG_RECOVERY_FW
+#endif // CONFIG_SHELL_PREFS
 #endif // CONFIG_SHELL

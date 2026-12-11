@@ -23,7 +23,7 @@
 #include <resource/resource_storage_flash.h>
 #include <syscall/syscall.h>
 
-#define NUM_REGIONS ARRAY_LENGTH(s_flash_regions)
+#define NUM_REGIONS PBL_ARRAY_SIZE(s_flash_regions)
 
 #define FILE_WRITE_STRESS     (NUM_REGIONS)
 #define FILE_SUBSECTOR_STRESS (FILE_WRITE_STRESS + 1)
@@ -40,8 +40,10 @@ struct Region {
 static struct Region s_flash_regions[] = {
   {"System Resources", PART_SYSTEM_RESOURCES_BANK_0_OFFSET,
    PART_SYSTEM_RESOURCES_BANK_0_OFFSET + PART_SYSTEM_RESOURCES_BANK_0_SIZE},
+#ifdef PART_SYSTEM_RESOURCES_BANK_1_OFFSET
   {"System Resources", PART_SYSTEM_RESOURCES_BANK_1_OFFSET,
    PART_SYSTEM_RESOURCES_BANK_1_OFFSET + PART_SYSTEM_RESOURCES_BANK_1_SIZE},
+#endif
   {"File System", PART_FILESYSTEM_OFFSET, PART_FILESYSTEM_OFFSET + PART_FILESYSTEM_SIZE},
 };
 

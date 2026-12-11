@@ -6,11 +6,9 @@
 #include <pbl/analytics/analytics.h>
 #include <pbl/bluetooth/init.h>
 #include <pbl/board/partitions.h>
-#include <pbl/drivers/battery.h>
 #include <pbl/drivers/flash.h>
-#include <pbl/drivers/hrm.h>
+#include <pbl/drivers/reset_cause.h>
 #include <pbl/drivers/vibe.h>
-#include <pbl/drivers/watchdog.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/mpu.h>
 #include <pbl/kernel/thread.h>
@@ -18,11 +16,6 @@
 #include <pbl/logging/backend.h>
 #include <pbl/logging/backend_flash.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/boot_splash.h>
-#include <pbl/services/clock.h>
-#include <pbl/services/compositor/compositor.h>
-#include <pbl/services/prf_update.h>
-#include <pbl/services/services.h>
 #include <pbl/task_wdt/task_wdt.h>
 
 #include <debug/debug.h>
@@ -34,20 +27,27 @@
 #include <kernel/ui/kernel_ui.h>
 #include <kernel/util/task_init.h>
 #include <mfg/mfg_info.h>
+#include <nimble/nimble_port_pbl.h>
+#include <pebble/boot/bootbit.h>
+#include <pebble/services/boot_splash.h>
+#include <pebble/services/clock.h>
+#include <pebble/services/compositor/compositor.h>
+#include <pebble/services/prf_update.h>
+#include <pebble/services/services.h>
 #include <process_management/app_throttle.h>
 #include <process_management/process_regions.h>
 #include <resource/resource.h>
 #include <resource/system_resource.h>
-#include <system/bootbits.h>
 #include <system/firmware_storage.h>
+#include <system/task_wdt.h>
 #include <system/version.h>
 #ifdef CONFIG_QEMU_SERIAL
-#include <comm/qemu/serial.h>
+#include <debug/qemu/serial.h>
 #endif
 
-#if defined(CONFIG_MFG)
+#if defined(CONFIG_MFG_MODE_AT_BOOT)
 #define MODE ", manufacturing mode"
-#elifdef CONFIG_RECOVERY_FW
+#elifdef CONFIG_FIRMWARE_METADATA_RECOVERY
 #define MODE ", recovery mode"
 #else
 #define MODE ""
@@ -64,42 +64,42 @@ static void print_splash_screen(void) {
 }
 
 static void init_drivers(void) {
-  battery_init();
-
   (void)pbl_flash_partition_protect(PART_SAFE_FIRMWARE);
 
+#ifdef CONFIG_VIBE
   uint8_t vibe_cali = mfg_info_get_vibe_cali();
   if (vibe_cali != MFG_INFO_VIBE_CALI_INVALID) {
     (void)pbl_vibe_set_calibration(VIBE, vibe_cali);
   }
+#endif
 }
 
-static void clear_reset_loop_detection_bits(void) {
-  boot_bit_clear(BOOT_BIT_RESET_LOOP_DETECT_ONE);
-  boot_bit_clear(BOOT_BIT_RESET_LOOP_DETECT_TWO);
-  boot_bit_clear(BOOT_BIT_RESET_LOOP_DETECT_THREE);
-}
-
-#ifndef CONFIG_MFG
+#ifdef CONFIG_BOOT_STABILITY_BITS
 static void uptime_callback(struct pbl_work *work) {
   PBL_LOG_VERBOSE("Uptime reached 15 minutes, set stable bit.");
-  boot_bit_set(BOOT_BIT_FW_STABLE);
+  (void)bootbit_set(BOOTBIT_FW_STABLE);
 }
 
 static PBL_DELAYED_WORK_DEFINE(s_uptime_timer, uptime_callback);
 #endif
 
 static void prv_resource_banks_region_add(void) {
-#ifdef CONFIG_MMAP_RESOURCES
+#if defined(CONFIG_MMAP_RESOURCES) && defined(CONFIG_MPU)
+#ifdef PART_SYSTEM_RESOURCES_BANK_1_OFFSET
   static_assert(PART_SYSTEM_RESOURCES_BANK_0_OFFSET + PART_SYSTEM_RESOURCES_BANK_0_SIZE ==
                     PART_SYSTEM_RESOURCES_BANK_1_OFFSET,
                 "resource banks must be contiguous");
+#endif
 
   // System resources are served as pointers into the memory mapped banks.
   static const struct pbl_mpu_region s_region = {
     .name = "resource banks",
     .base = CONFIG_FLASH_BASE + PART_SYSTEM_RESOURCES_BANK_0_OFFSET,
+#ifdef PART_SYSTEM_RESOURCES_BANK_1_OFFSET
     .size = PART_SYSTEM_RESOURCES_BANK_0_SIZE + PART_SYSTEM_RESOURCES_BANK_1_SIZE,
+#else
+    .size = PART_SYSTEM_RESOURCES_BANK_0_SIZE,
+#endif
     .attr = PBL_MPU_P_RO_U_RO | PBL_MPU_NORMAL_WT | PBL_MPU_SHAREABLE,
   };
   PBL_ASSERTN(pbl_mpu_region_add(&s_region) == 0);
@@ -130,12 +130,19 @@ int main(void) {
 
   clock_restore_time();
 
-#ifdef CONFIG_RECOVERY_FW
-  boot_bit_clear(BOOT_BIT_RECOVERY_START_IN_PROGRESS);
+#ifdef CONFIG_FIRMWARE_METADATA_RECOVERY
+  (void)bootbit_clear(BOOTBIT_RECOVERY_START_IN_PROGRESS);
 #endif
 
-  static McuRebootReason s_mcu_reboot_reason;
-  s_mcu_reboot_reason = watchdog_clear_reset_flag();
+  static pbl_reset_cause_t s_reset_causes;
+#ifdef CONFIG_RESET_CAUSE
+  if (pbl_reset_cause_get(RESET_CAUSE, &s_reset_causes) == 0) {
+    (void)pbl_reset_cause_clear(RESET_CAUSE);
+  }
+#endif
+#ifdef CONFIG_WATCHDOG_CALLBACK
+  task_wdt_watch_hw_expiry();
+#endif
 
   task_init();
 
@@ -153,15 +160,11 @@ int main(void) {
   // Suspend the task watchdog while the rest of the system comes up.
   pbl_task_wdt_suspend(30 * 1000);
 
-#ifdef CONFIG_ANALYTICS
-  pbl_analytics_init();
-#endif
-
   init_drivers();
 
   clock_init();
 
-#if defined(CONFIG_MFG)
+#ifdef CONFIG_MFG_INFO_WRITE
   mfg_info_update_constant_data();
 #endif
 
@@ -169,7 +172,7 @@ int main(void) {
   pbl_log_flash_init();
 #endif
 
-  debug_init(s_mcu_reboot_reason);
+  debug_init(s_reset_causes);
 
   services_early_init();
 
@@ -178,7 +181,7 @@ int main(void) {
   // Do this early before things can screw ith it.
   check_prf_update();
 
-#if defined(CONFIG_PBLBOOT) && defined(CONFIG_RECOVERY_FW) && !defined(CONFIG_MFG)
+#if defined(CONFIG_BOOT_PBLBOOT) && defined(CONFIG_FIRMWARE_AREA_RECOVERY)
   // Invalidate slot0/1 when booting PRF, so we force main firmware re-install
   firmware_storage_invalidate_firmware_slot(0);
   firmware_storage_invalidate_firmware_slot(1);
@@ -190,10 +193,6 @@ int main(void) {
 
   system_resource_init();
 
-#ifdef CONFIG_HRM
-  hrm_init(HRM);
-#endif
-
   // Stop boot splash before initializing compositor
   boot_splash_stop();
   // Can't use the compositor framebuffer until the compositor is initialized
@@ -204,17 +203,29 @@ int main(void) {
   qemu_serial_init();
 #endif
   pbl_bt_init();
+  pebble_task_register(PebbleTask_BTHost, nimble_port_pbl_host_thread());
+#if NIMBLE_CFG_CONTROLLER
+  pebble_task_register(PebbleTask_BTController, nimble_port_pbl_ll_thread());
+#endif
+#if defined(CONFIG_NIMBLE_HCI_SF32LB) || defined(CONFIG_NIMBLE_HCI_UART)
+  pebble_task_register(PebbleTask_BTHCI, nimble_port_pbl_hci_thread());
+#endif
 
   services_init();
 
-  clear_reset_loop_detection_bits();
+#ifdef CONFIG_ANALYTICS
+  // After the services its storages use
+  pbl_analytics_init();
+#endif
+
+  (void)bootbit_reset_loop_count_set(0U);
 
   PBL_ASSERTN(pbl_task_wdt_add(nullptr, CONFIG_TASK_WDT_TIMEOUT_MS, nullptr, nullptr) >= 0);
 
-#ifndef CONFIG_MFG
+#ifdef CONFIG_BOOT_STABILITY_BITS
   pbl_delayed_work_reschedule(&pbl_sys_workq_high, &s_uptime_timer, PBL_MSEC(15 * 60 * 1000));
 #else
-  boot_bit_set(BOOT_BIT_FW_STABLE);
+  (void)bootbit_set(BOOTBIT_FW_STABLE);
 #endif
 
   input_buttons_enable();

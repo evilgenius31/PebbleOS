@@ -1,7 +1,7 @@
 /* SPDX-FileCopyrightText: 2026 Core Devices LLC */
 /* SPDX-License-Identifier: Apache-2.0 */
 
-#include <pbl/services/bluetooth/bluetooth_persistent_storage.h>
+#include <pbl/bluetooth/bond.h>
 #include <pbl/util/size.h>
 
 #include <applib/app.h>
@@ -24,7 +24,7 @@ static void prv_clear_bondings_confirmed(ClickRecognizerRef recognizer, void *co
 
   bool confirmed = (click_recognizer_get_button_id(recognizer) == BUTTON_ID_UP);
   if (confirmed) {
-    bt_persistent_storage_delete_all_pairings();
+    (void)pbl_bt_unpair(nullptr);
   }
 }
 
@@ -51,7 +51,7 @@ static void prv_select_clear_bondings(int index, void *context) {
   app_confirmation_dialog_push(confirmation_dialog);
 }
 
-#ifdef CONFIG_MFG
+#ifdef CONFIG_MFG_RESULTS
 static void prv_reset_results_confirmed(ClickRecognizerRef recognizer, void *context) {
   ConfirmationDialog *confirmation_dialog = (ConfirmationDialog *)context;
   confirmation_dialog_pop(confirmation_dialog);
@@ -88,7 +88,7 @@ static void prv_select_reset_results(int index, void *context) {
 
 static const SimpleMenuItem s_menu_items[] = {
   {.title = "Clear Bondings", .callback = prv_select_clear_bondings},
-#ifdef CONFIG_MFG
+#ifdef CONFIG_MFG_RESULTS
   {.title = "Reset Results", .callback = prv_select_reset_results},
 #endif
 };
@@ -100,7 +100,7 @@ static void prv_window_load(Window *window) {
   GRect bounds = window_layer->bounds;
 
   data->menu_section =
-      (SimpleMenuSection){.num_items = ARRAY_LENGTH(s_menu_items), .items = s_menu_items};
+      (SimpleMenuSection){.num_items = PBL_ARRAY_SIZE(s_menu_items), .items = s_menu_items};
 
   data->menu_layer =
       simple_menu_layer_create(bounds, data->window, &data->menu_section, 1, nullptr);

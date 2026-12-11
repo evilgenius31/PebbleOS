@@ -6,13 +6,12 @@
 #include "common.h"
 #include "peek_layer.h"
 
-#include <pbl/services/evented_timer.h>
-#include <pbl/services/timeline/timeline_layout.h>
-#include <pbl/services/timeline/timeline_layout_animations.h>
-
+#include <applib/app_timer.h>
 #include <applib/graphics/text.h>
 #include <applib/ui/animation.h>
 #include <applib/ui/layer.h>
+#include <pebble/services/timeline/timeline_layout.h>
+#include <pebble/services/timeline/timeline_layout_animations.h>
 
 #define TIMELINE_NUM_ITEMS_IN_TIMELINE_LAYER (TIMELINE_NUM_VISIBLE_ITEMS + 2)
 
@@ -44,7 +43,7 @@ typedef struct {
   Layer layer;
   RelationshipBar prev_rel_bar; // Used for previous relationship bar animation exit
   RelationshipBar curr_rel_bar; // Used for current on-screen relationship bar animation
-  EventedTimerID rel_bar_timer; // Used to show bars after user stops fast scrolling
+  AppTimer *rel_bar_timer;      // Used to show bars after user stops fast scrolling
   void *timeline_layer;         // Necessary for the layer update proc to access the TimelineLayer
 } RelationshipBarLayer;
 

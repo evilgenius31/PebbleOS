@@ -6,21 +6,23 @@
 #include "data.h"
 #include "progress.h"
 
+#include <applib/app_timer.h>
 #include <applib/event_service_client.h>
 #include <applib/fonts/fonts.h>
 #include <applib/graphics/gdraw_command_image.h>
 #include <applib/platform.h>
-#include <applib/ui/content_indicator_private.h>
 #include <applib/ui/ui.h>
 
 #define MAX_NUM_HEADINGS  (2)
 #define MAX_NUM_SUBTITLES (2)
 #define MAX_NUM_ZONES     (7)
 
-//! Tall rectangular displays (e.g. emery) get larger fonts, roomier rows and an optional hero
-//! header
-#if PBL_RECT && PBL_DISPLAY_HEIGHT > LEGACY_2X_DISP_ROWS
-#define HEALTH_DETAIL_TALL_RECT 1
+//! Size of a zone's label and value buffers
+#define HEALTH_DETAIL_ZONE_TEXT_SIZE (32)
+
+//! Large displays (e.g. emery, gabbro) get larger fonts and roomier blocks
+#if PBL_DISPLAY_HEIGHT > LEGACY_2X_DISP_ROWS
+#define HEALTH_DETAIL_LARGE 1
 #endif
 
 typedef struct HealthDetailHeading {
@@ -40,6 +42,7 @@ typedef struct HealthDetailSubtitle {
 
 typedef struct HealthDetailZone {
   char *label;
+  char *value; //!< Shown after the label, right-aligned on rectangular displays; may be empty
   bool show_crown;
   bool hide_typical;
   GColor fill_color;
@@ -48,9 +51,10 @@ typedef struct HealthDetailZone {
 
 typedef void (*HealthDetailChartDrawCallback)(GContext *ctx, const GRect *bounds, void *context);
 
-//! A chart boxed in above the first heading; on round displays it gets a row of its own, below it
+//! A chart on a page of its own with the first heading: on rectangular displays boxed in, filling
+//! the page, with the heading below it; on round displays centered, with the heading above it
 typedef struct HealthDetailChart {
-  int16_t height;
+  int16_t height;  //!< Round displays only, rectangular ones fill the page
   GColor bg_color; //!< Fill behind the chart
   HealthDetailChartDrawCallback draw;
   void *context;
@@ -58,8 +62,7 @@ typedef struct HealthDetailChart {
 
 typedef void (*HealthDetailHeaderDrawCallback)(GContext *ctx, const GRect *bounds, void *context);
 
-//! A full-width section drawn above everything else on tall rectangular displays (a hero page);
-//! the content below it scrolls in as a second page
+//! A page of its own drawn ahead of everything else (a hero page)
 typedef struct HealthDetailHeader {
   int16_t height;
   HealthDetailHeaderDrawCallback draw;
@@ -78,22 +81,17 @@ typedef struct HealthDetailCardConfig {
   int32_t weekly_max;
   int16_t num_zones;
   HealthDetailZone *zones;
+  //! Chart the zones, one bar per day, under the headings and subtitles
+  bool show_week_chart;
   const HealthDetailChart *chart;   //!< Optional, NULL for none
-  const HealthDetailHeader *header; //!< Optional, NULL for none (tall rectangular displays only)
+  const HealthDetailHeader *header; //!< Optional, NULL for none
   void *data;
 } HealthDetailCardConfig;
 
 typedef struct HealthDetailCard {
   Window window;
-#if PBL_ROUND
-  MenuLayer menu_layer;
-  Layer down_arrow_layer;
-  Layer up_arrow_layer;
-  ContentIndicator down_indicator;
-  ContentIndicator up_indicator;
-#else
   ScrollLayer scroll_layer;
-#endif
+  Layer page_dots_layer;
 
   GColor bg_color;
   EventServiceInfo dark_mode_event_info; //!< Only subscribed if the background follows the theme
@@ -115,11 +113,19 @@ typedef struct HealthDetailCard {
 
   int16_t num_zones;
   HealthDetailZone *zones;
+  bool show_week_chart;
 
   HealthDetailChart chart;   //!< No chart when draw is NULL
   HealthDetailHeader header; //!< No header when draw is NULL
 
-  int16_t y_origin;
+  //! A button page turn feeds the paper a step at a time, printing each new strip
+  AppTimer *feed_timer;
+  int16_t feed_y;      //!< Content offset of the current step
+  int16_t feed_target; //!< Content offset the feed stops at
+  int16_t print_line;  //!< Content rows from here down are still blank paper
+  int16_t print_sweep; //!< Columns of the newest strip printed so far
+  uint8_t feed_tick;
+  int8_t feed_dir; //!< 1 feeds out and prints, -1 feeds back
 
   void *data;
 } HealthDetailCard;
@@ -149,3 +155,13 @@ void health_detail_card_set_render_day_zones(HealthDetailZone *zones, int16_t *n
                                              bool show_crown, GColor fill_color,
                                              GColor today_fill_color, int32_t *day_data,
                                              void *i18n_owner);
+
+//! Where content spanning the given rows of a page goes: inside the page's margins, and on round
+//! displays narrowed to fit the circle
+//! @param page the page, as passed to a HealthDetailHeaderDrawCallback
+//! @param y the top of the content, relative to the page
+//! @param h the height of the content
+GRect health_detail_card_page_column(const GRect *page, int16_t y, int16_t h);
+
+//! Frees the labels and values of zones set by health_detail_card_set_render_day_zones
+void health_detail_card_free_zones(HealthDetailZone *zones, int16_t num_zones);

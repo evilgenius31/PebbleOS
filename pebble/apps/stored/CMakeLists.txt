@@ -7,7 +7,7 @@
 # is wrapped as a resource.
 #
 # Adding an app here also needs a raw resource entry named
-# STORED_APP_<APPNAME> in resources/normal/base/resource_map.json (file:
+# STORED_APP_<APPNAME> in pebble/resources/normal/base/resource_map.json (file:
 # normal/raw/app_<appname>.bin) and an entry in the system app registry.
 
 # Apps are built the way a third-party app is: the SDK's own flags and
@@ -53,7 +53,7 @@ list(APPEND sdk_flags
 # The platform's feature defines, as third-party apps see them.
 execute_process(
   COMMAND ${PYTHON_EXECUTABLE} -c
-    "import sys; sys.path.insert(0, 'tools')
+    "import sys; sys.path.insert(0, 'pebble/tools')
 from pebble_sdk_platform import pebble_platforms
 print(';'.join(pebble_platforms['${PBL_PLATFORM_NAME}']['DEFINES']))"
   WORKING_DIRECTORY ${PBL_BASE}
@@ -81,7 +81,7 @@ endif()
 function(pbl_stored_app name)
   set(app_bin ${CMAKE_CURRENT_BINARY_DIR}/${name})
   set(app_ldscript ${CMAKE_CURRENT_SOURCE_DIR}/pebble_app.ld)
-  set(generate ${PBL_TOOLCHAIN_ENV} ${PYTHON_EXECUTABLE} ${PBL_BASE}/tools/cmake/generate.py)
+  set(generate ${PBL_TOOLCHAIN_ENV} ${PYTHON_EXECUTABLE} ${PBL_BASE}/pebble/tools/cmake/generate.py)
 
   # appinfo.json describes the app to the launcher and the app store.
   add_custom_command(
@@ -89,7 +89,7 @@ function(pbl_stored_app name)
     COMMAND ${generate} appinfo
             --input ${CMAKE_CURRENT_SOURCE_DIR}/${name}/appinfo.json
             --output ${app_bin}/appinfo.auto.c
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${name}/appinfo.json ${PBL_BASE}/tools/generate_appinfo.py
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/${name}/appinfo.json ${PBL_BASE}/pebble/tools/generate_appinfo.py
     WORKING_DIRECTORY ${PBL_BASE}
     VERBATIM
   )

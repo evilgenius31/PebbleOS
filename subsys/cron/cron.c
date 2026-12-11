@@ -5,9 +5,9 @@
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/mutex.h>
 #include <pbl/kernel/time.h>
+#include <pbl/kernel/timezone.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/time.h>
 #include <pbl/util/math.h>
 #include <pbl/util/units.h>
 
@@ -45,7 +45,7 @@ static void prv_arm_wakeup(void) {
     timeout_ms += CRON_ARM_MARGIN_MS;
   }
   pbl_delayed_work_reschedule(&pbl_sys_workq_high, &s_wakeup_timer,
-                              PBL_MSEC((uint32_t)MIN(timeout_ms, CRON_ARM_MAX_MS)));
+                              PBL_MSEC((uint32_t)PBL_MIN(timeout_ms, CRON_ARM_MAX_MS)));
 }
 
 // -------------------------------------------------------------------------------------------
@@ -89,7 +89,7 @@ void pbl_cron_handle_clock_change(int32_t utc_time_delta, int32_t gmt_offset_del
 
   const bool must_recalc = gmt_offset_delta != 0 || dst_changed;
   // Because it's ABS, it'll be unsigned. This makes the compiler behave.
-  const uint32_t change_diff = ABS(utc_time_delta);
+  const uint32_t change_diff = PBL_ABS(utc_time_delta);
   // Need to re-build the list somewhere else
   ListNode *newlist = nullptr;
   while (s_scheduled_jobs != nullptr) {
@@ -438,8 +438,8 @@ static time_t prv_get_execute_time_from_epoch(const struct pbl_cron_job *job, ti
     // If the day has been adjusted, we need to re-set hour+minute+second.
     // Since we are definitely in the future on an adjustment, fields with 'any' should be
     // set to 0, otherwise set to the spec value.
-    cron_tm.tm_hour = MAX(job->hour, 0);
-    cron_tm.tm_min = MAX(job->minute, 0);
+    cron_tm.tm_hour = PBL_MAX(job->hour, 0);
+    cron_tm.tm_min = PBL_MAX(job->minute, 0);
     // Second is always 0 when we're in the future.
     cron_tm.tm_sec = 0;
   }
@@ -448,19 +448,19 @@ static time_t prv_get_execute_time_from_epoch(const struct pbl_cron_job *job, ti
   cron_tm.tm_mday += 1;
 
   // Decide the DSTny (Adjust for DST transitions)
-  cron_tm.tm_gmtoff = time_get_gmtoffset();
+  cron_tm.tm_gmtoff = pbl_tz_gmtoff();
   cron_tm.tm_isdst = 0; // We'll do the DST adjust ourselves
   time_t t = pbl_mktime(&cron_tm);
 
   // Apply offset seconds
   t += job->offset_seconds;
 
-  if (time_get_isdst(t)) {
-    t -= time_get_dstoffset();
-    if (!time_get_isdst(t)) {
+  if (pbl_tz_is_dst(t)) {
+    t -= pbl_tz_dst_offset();
+    if (!pbl_tz_is_dst(t)) {
       // We're in the hole where DST starts.
       // We want holed alarms to fire instantly, so set time to DST start time.
-      t = time_get_dst_start();
+      t = pbl_tz_dst_start();
     }
   } else if (job->hour == PBL_CRON_HOUR_ANY) {
     // t is the standard-time reading of the local time. In the overlap where DST ends, the same
@@ -469,9 +469,9 @@ static time_t prv_get_execute_time_from_epoch(const struct pbl_cron_job *job, ti
     // of us and reads the same on the clock (the one at the transition itself does not: it shows
     // as the hour before). Jobs at a fixed hour, like alarms, keep firing at the second
     // occurrence: the clock-change recompute at the transition would otherwise fire them twice.
-    const time_t first = t - time_get_dstoffset();
+    const time_t first = t - pbl_tz_dst_offset();
     const bool ahead = job->may_be_instant ? (first >= local_epoch) : (first > local_epoch);
-    if (ahead && time_get_isdst(first - 1) && prv_matches_spec(job, first - job->offset_seconds)) {
+    if (ahead && pbl_tz_is_dst(first - 1) && prv_matches_spec(job, first - job->offset_seconds)) {
       t = first;
     }
   }

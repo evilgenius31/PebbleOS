@@ -2,18 +2,17 @@
 /* SPDX-License-Identifier: Apache-2.0 */
 
 #include <pbl/kernel/mutex.h>
-#include <pbl/services/activity/activity.h>
-#include <pbl/services/activity/activity_insights.h>
-#include <pbl/services/activity/insights_settings.h>
 #include <pbl/settings/settings.h>
 
 #include <applib/preferred_content_size.h>
 #include <apps/system_app_ids.h>
+#include <pebble/services/activity/activity.h>
+#include <pebble/services/activity/activity_insights.h>
+#include <pebble/services/activity/insights_settings.h>
 #include <process_management/app_install_manager.h>
 #include <process_management/process_manager.h>
 #include <shell/prefs.h>
 #include <shell/prefs_private.h>
-#include <system/status_errno.h>
 
 static PBL_MUTEX_DEFINE(s_mutex);
 
@@ -61,16 +60,12 @@ cleanup:
 
 static bool prv_pref_set(const char *key, const void *val, size_t val_len) {
   struct pbl_settings_file file = {};
-  status_t rv;
-  if ((rv = status_from_errno(
-           pbl_settings_open(&file, SHELL_PREFS_FILE_NAME, SHELL_PREFS_FILE_LEN))) != S_SUCCESS) {
-    goto cleanup;
+  if (pbl_settings_open(&file, SHELL_PREFS_FILE_NAME, SHELL_PREFS_FILE_LEN) < 0) {
+    return false;
   }
-  rv = status_from_errno(
-      pbl_settings_set(&file, key, strnlen(key, PBL_SETTINGS_KEY_MAX_LEN) + 1, val, val_len));
+  int rv = pbl_settings_set(&file, key, strnlen(key, PBL_SETTINGS_KEY_MAX_LEN) + 1, val, val_len);
   pbl_settings_close(&file);
-cleanup:
-  return (rv == S_SUCCESS);
+  return (rv == 0);
 }
 
 bool shell_prefs_get_clock_24h_style(void) {
@@ -210,6 +205,20 @@ bool activity_prefs_sleep_insights_are_enabled(void) {
 void activity_prefs_sleep_insights_set_enabled(bool enable) {
 }
 
+ActivityInsightsStyle activity_prefs_get_insights_style(void) {
+  return ActivityInsightsStyle_Standard;
+}
+
+void activity_prefs_set_insights_style(ActivityInsightsStyle style) {
+}
+
+uint16_t activity_prefs_get_activity_summary_minute(void) {
+  return ACTIVITY_DEFAULT_SUMMARY_MINUTE;
+}
+
+void activity_prefs_set_activity_summary_minute(uint16_t minute) {
+}
+
 uint8_t activity_prefs_get_health_app_opened_version(void) {
   return 0;
 }
@@ -246,7 +255,7 @@ bool activity_prefs_heart_rate_is_enabled(void) {
   return true;
 }
 
-#ifdef CONFIG_HRM
+#ifdef CONFIG_SERVICE_HRM
 HRMonitoringInterval activity_prefs_get_hrm_measurement_interval(void) {
   return HRMonitoringInterval_10Min;
 }

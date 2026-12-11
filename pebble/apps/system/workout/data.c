@@ -6,9 +6,10 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <pbl/services/activity/health_util.h>
-#include <pbl/services/activity/workout_service.h>
 #include <pbl/util/units.h>
+
+#include <pebble/services/activity/health_util.h>
+#include <pebble/services/activity/workout_service.h>
 
 bool workout_data_update(void *data) {
   if (!data) {
@@ -92,10 +93,6 @@ void workout_data_fill_metric_value(WorkoutMetricType type, char *buffer, size_t
                                                i18n_owner);
       break;
     }
-    case WorkoutMetricType_Speed:
-      // Not part of the workout service yet
-    case WorkoutMetricType_Custom:
-      // Sports app only
     case WorkoutMetricType_None:
     case WorkoutMetricTypeCount:
       break;

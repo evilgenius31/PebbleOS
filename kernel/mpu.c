@@ -6,9 +6,13 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <stdio.h>
+#include <string.h>
 
+#include <pbl/kernel/cache.h>
 #include <pbl/kernel/mpu.h>
 #include <pbl/util/size.h>
+
+#ifdef CONFIG_MPU
 
 #define STATIC_SLOTS (CONFIG_KERNEL_MPU_REGIONS - ARCH_THREAD_MPU_REGIONS)
 
@@ -41,26 +45,23 @@ int pbl_mpu_region_add(const struct pbl_mpu_region *region) {
   return 0;
 }
 
-#ifndef CONFIG_ARCH_POSIX
 extern const uint8_t __unpriv_ro_bss_start__[];
 extern const uint8_t __unpriv_ro_bss_size__[];
 extern const uint8_t __isr_stack_start__[];
-extern const uint8_t __FLASH_start__[];
-extern const uint8_t __FLASH_size__[];
+#ifdef CONFIG_KERNEL_NOCACHE
+extern uint8_t __nocache_start[];
+extern const uint8_t __nocache_size[];
+#endif
 
-static const struct pbl_mpu_region s_kernel_regions[] = {
+// The firmware first, grown at init to the smallest region the MPU covers around the image
+static struct pbl_mpu_region s_kernel_regions[] = {
   {
     .name = "firmware",
-#ifdef CONFIG_ARMV8_M_MAINLINE
     .base = CONFIG_FLASH_BASE + CONFIG_FLASH_OFFSET,
     .size = CONFIG_FW_FLASH_SIZE,
-#else
-    // ARMv7-M cannot line a region up with the image.
-    .base = (uintptr_t)__FLASH_start__,
-    .size = (size_t)__FLASH_size__,
-#endif
     .attr = PBL_MPU_P_RO_U_RO | PBL_MPU_NORMAL_WT | PBL_MPU_EXEC,
   },
+#ifdef CONFIG_USERSPACE
   {
     // Written through the default memory map, which it has to stay coherent with.
     .name = "ro bss",
@@ -68,6 +69,7 @@ static const struct pbl_mpu_region s_kernel_regions[] = {
     .size = (size_t)__unpriv_ro_bss_size__,
     .attr = PBL_MPU_P_RW_U_RO | PBL_MPU_NORMAL_WB,
   },
+#endif
 #if CONFIG_KERNEL_STACK_GUARD_SIZE > 0
   {
     .name = "isr guard",
@@ -76,10 +78,17 @@ static const struct pbl_mpu_region s_kernel_regions[] = {
     .attr = PBL_MPU_NO_ACCESS | PBL_MPU_NORMAL_NC,
   },
 #endif
-};
+#ifdef CONFIG_KERNEL_NOCACHE
+  {
+    .name = "nocache",
+    .base = (uintptr_t)__nocache_start,
+    .size = (size_t)__nocache_size,
+    .attr = PBL_MPU_P_RW | PBL_MPU_NORMAL_NC,
+  },
 #endif
+};
 
-[[maybe_unused]] static void prv_regions_add(const struct pbl_mpu_region *regions, size_t num) {
+static void prv_regions_add(const struct pbl_mpu_region *regions, size_t num) {
   for (size_t i = 0; i < num; i++) {
     PBL_ASSERTN(pbl_mpu_region_add(&regions[i]) == 0);
   }
@@ -87,9 +96,12 @@ static const struct pbl_mpu_region s_kernel_regions[] = {
 
 void mpu_init(void) {
   arch_mpu_init();
-#ifndef CONFIG_ARCH_POSIX
-  prv_regions_add(s_kernel_regions, ARRAY_LENGTH(s_kernel_regions));
+#ifdef CONFIG_KERNEL_NOCACHE
+  // A bootloader may have left the cache on: write back and drop the lines that zeroed it.
+  pbl_dcache_flush_invalidate_range(__nocache_start, (size_t)__nocache_size);
 #endif
+  arch_mpu_region_cover(&s_kernel_regions[0].base, &s_kernel_regions[0].size);
+  prv_regions_add(s_kernel_regions, PBL_ARRAY_SIZE(s_kernel_regions));
 #ifdef CONFIG_SOC_HAS_MPU_REGIONS
   prv_regions_add(pbl_soc_mpu_regions, pbl_soc_num_mpu_regions);
 #endif
@@ -98,15 +110,6 @@ void mpu_init(void) {
 
 void pbl_mpu_user_ro_write(void *dst, const void *src, size_t n) {
   arch_mpu_user_ro_write(mpu_user_ro_slot, dst, src, n);
-}
-
-const struct pbl_mpu_region *pbl_mpu_region_firmware(void) {
-  static const struct pbl_mpu_region s_firmware = {
-    .name = "firmware",
-    .base = CONFIG_FLASH_BASE + CONFIG_FLASH_OFFSET,
-    .size = CONFIG_FW_FLASH_SIZE,
-  };
-  return &s_firmware;
 }
 
 bool pbl_mpu_region_is_stack_guard(uintptr_t start, uintptr_t end) {
@@ -173,4 +176,22 @@ void pbl_mpu_regions_print(void (*print)(void *ctx, const char *line), void *ctx
     }
     print(ctx, line);
   }
+}
+
+#else
+
+// Nothing keeps unprivileged code from writing it either
+void pbl_mpu_user_ro_write(void *dst, const void *src, size_t n) {
+  memcpy(dst, src, n);
+}
+
+#endif
+
+const struct pbl_mpu_region *pbl_mpu_region_firmware(void) {
+  static const struct pbl_mpu_region s_firmware = {
+    .name = "firmware",
+    .base = CONFIG_FLASH_BASE + CONFIG_FLASH_OFFSET,
+    .size = CONFIG_FW_FLASH_SIZE,
+  };
+  return &s_firmware;
 }

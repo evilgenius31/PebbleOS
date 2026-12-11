@@ -4,7 +4,6 @@
 #include <stddef.h>
 
 #include <pbl/analytics/analytics.h>
-#include <pbl/drivers/hrm.h>
 #include <pbl/kernel/assert.h>
 #include <pbl/kernel/compiler.h>
 #include <pbl/kernel/fatal.h>
@@ -14,12 +13,11 @@
 #include <pbl/kernel/types.h>
 #include <pbl/kernel/work.h>
 #include <pbl/logging/logging.h>
-#include <pbl/services/activity/activity.h>
+
+#include <pebble/services/activity/activity.h>
 #ifdef CONFIG_SERVICE_ACTIVITY
-#include <pbl/services/activity/health_permission.h>
+#include <pebble/services/activity/health_permission.h>
 #endif
-#include <pbl/services/hrm/hrm_manager.h>
-#include <pbl/services/hrm/hrm_manager_private.h>
 #include <pbl/util/math.h>
 #include <pbl/util/size.h>
 #include <pbl/util/testing.h>
@@ -27,6 +25,10 @@
 
 #include <applib/health_service.h>
 #include <kernel/events.h>
+#include <pebble/services/battery/battery_charger.h>
+#include <pebble/services/hrm/hrm_manager.h>
+#include <pebble/services/hrm/hrm_manager_private.h>
+#include <pebble/services/hrm/hrm_ppg.h>
 #include <syscall/syscall.h>
 
 PBL_LOG_MODULE_DEFINE(service_hrm, CONFIG_SERVICE_HRM_LOG_LEVEL);
@@ -91,8 +93,8 @@ static bool prv_needs_expiring_event(HRMSubscriberState *state, time_t utc_now) 
     return false;
   }
   return (state->expire_utc &&
-          (utc_now >= state->expire_utc - MAX(HRM_SUBSCRIPTION_EXPIRING_WARNING_SEC,
-                                              (int)state->update_interval_s)));
+          (utc_now >= state->expire_utc - PBL_MAX(HRM_SUBSCRIPTION_EXPIRING_WARNING_SEC,
+                                                  (int)state->update_interval_s)));
 }
 
 PBL_T_STATIC void prv_read_event_from_buffer_and_consume(CircularBuffer *buffer,
@@ -160,7 +162,7 @@ static void prv_handle_accel_data(void *data) {
         sys_accel_manager_get_num_samples(s_manager_state.accel_state, &timestamp_ms, &generation);
 
     // Only read as many as we have space to store
-    const size_t MAX_BUFFERED_SAMPLES = ARRAY_LENGTH(s_manager_state.accel_data.data);
+    const size_t MAX_BUFFERED_SAMPLES = PBL_ARRAY_SIZE(s_manager_state.accel_data.data);
     uint32_t num_samples_to_copy = num_new_samples;
     if ((s_manager_state.accel_data.num_samples + num_new_samples) > MAX_BUFFERED_SAMPLES) {
       num_samples_to_copy = MAX_BUFFERED_SAMPLES - s_manager_state.accel_data.num_samples;
@@ -205,7 +207,7 @@ static void prv_accel_subscribe(void) {
 }
 
 PBL_T_STATIC bool prv_can_turn_sensor_on(void) {
-#ifdef CONFIG_RECOVERY_FW
+#ifndef CONFIG_SHELL_PREFS
   return true;
 #endif
 
@@ -220,8 +222,8 @@ PBL_T_STATIC bool prv_can_turn_sensor_on(void) {
 // background SpO2 session) can't light its LED or turn the sensor on.
 static HRMFeature prv_prefs_allowed_features(void) {
   HRMFeature allowed = (HRMFeature)~0;
-#ifndef CONFIG_RECOVERY_FW
-  // The recovery firmware doesn't gate the sensor on user prefs (see prv_can_turn_sensor_on()).
+#ifdef CONFIG_SHELL_PREFS
+  // Without prefs the sensor isn't gated (see prv_can_turn_sensor_on()).
   if (!activity_prefs_spo2_is_enabled()) {
     allowed &= ~HRMFeature_SpO2;
   }
@@ -245,13 +247,11 @@ static HRMFeature prv_subscriber_allowed_features(const HRMSubscriberState *stat
   return state->features & prefs_allowed;
 }
 
-#ifndef CONFIG_MFG
-// The GH3X2X lights one optical path at a time: SpO2 uses the red/IR LEDs, BPM/HRV use the green
+// The front end lights one optical path at a time: SpO2 uses the red/IR LEDs, BPM/HRV use the green
 // LED. Returns true if this feature set maps to the red/IR (SpO2) path.
 static bool prv_features_use_ir_path(HRMFeature features) {
   return (features & HRMFeature_SpO2) != 0;
 }
-#endif
 
 // Resolve the features wanted by all due subscribers down to the one optical path we can run now
 // (the paths are mutually exclusive in hardware). The red/IR (SpO2) path wins whenever it is due:
@@ -273,10 +273,6 @@ PBL_T_STATIC HRMFeature prv_select_active_path(HRMFeature wanted) {
 // longer-interval BPM|HRV subscriber bounce the sensor between the two sets each time the latter
 // comes due and is served.
 static bool prv_should_reconfigure(HRMFeature wanted, HRMFeature active, HRMFeature live) {
-#ifdef CONFIG_MFG
-  // MFG always samples a fixed combined work mode; never reconfigure underneath it.
-  return false;
-#else
   if (prv_features_use_ir_path(wanted) != prv_features_use_ir_path(active)) {
     return true;
   }
@@ -284,14 +280,13 @@ static bool prv_should_reconfigure(HRMFeature wanted, HRMFeature active, HRMFeat
     return true;
   }
   return (active & ~live) != 0;
-#endif
 }
 
 // Bring the sensor online sampling `features`, subscribing to accel data. `low_latency` requests
 // the prompt FIFO cadence for a live-display consumer; background logging passes false to save
 // MCU/I2C wakeups. Returns true on success. Must be called with s_manager_state.lock held.
 static bool prv_sensor_enable(HRMFeature features, bool low_latency) {
-  // Only subscribe if not already subscribed (prevents leak if hrm_is_enabled is out of sync)
+  // Only subscribe if not already subscribed (prevents leak if the sensor state is out of sync)
   if (s_manager_state.accel_state) {
     PBL_LOG_WRN("HRM: accel already subscribed, unsubscribing first");
     prv_accel_unsubscribe();
@@ -304,7 +299,7 @@ static bool prv_sensor_enable(HRMFeature features, bool low_latency) {
     features = HRMFeature_BPM;
   }
 
-  if (!hrm_enable(HRM, features, low_latency)) {
+  if (hrm_ppg_start(features, low_latency) != 0) {
     // HRM failed to enable, clean up the accel subscription
     s_manager_state.enable_failure_count++;
     if (s_manager_state.enable_failure_count >= HRM_MAX_ENABLE_FAILURES) {
@@ -325,7 +320,7 @@ static bool prv_sensor_enable(HRMFeature features, bool low_latency) {
   s_manager_state.unserved_timeout_logged = false;
   // Re-apply the current activity scene so a sensor power-cycle never drops back to the default
   // (least motion-tolerant) HR model while an activity is in progress.
-  hrm_set_activity_scene(HRM, s_manager_state.activity_scene);
+  hrm_ppg_set_scene(s_manager_state.activity_scene);
   // Track HRM on-time
   PBL_ANALYTICS_TIMER_START(hrm_on_time_ms);
   return true;
@@ -333,7 +328,7 @@ static bool prv_sensor_enable(HRMFeature features, bool low_latency) {
 
 // Take the sensor offline and release the accel subscription. Must hold s_manager_state.lock.
 static void prv_sensor_disable(void) {
-  hrm_disable(HRM);
+  hrm_ppg_stop();
   // Stop tracking HRM on-time
   PBL_ANALYTICS_TIMER_STOP(hrm_on_time_ms);
   s_manager_state.active_features = 0;
@@ -352,7 +347,7 @@ static void prv_arm_update_timer(int64_t ticks) {
     pbl_delayed_work_cancel(&s_manager_state.update_enable_timer);
     return;
   }
-  ticks = CLIP(ticks, 1, INT32_MAX);
+  ticks = PBL_CLAMP(ticks, 1, INT32_MAX);
   pbl_delayed_work_reschedule(&pbl_sys_workq_high, &s_manager_state.update_enable_timer,
                               PBL_TICKS((pbl_tick_t)ticks));
 }
@@ -388,7 +383,7 @@ static void prv_update_hrm_enable_system_cb(void *unused) {
     bool low_latency_wanted = false;
 
     if (prv_can_turn_sensor_on()) {
-      const bool sensor_on = hrm_is_enabled(HRM);
+      const bool sensor_on = hrm_ppg_is_running();
       const HRMFeature prefs_allowed = prv_prefs_allowed_features();
 
       // Loop through each of the subscribers and figure out when the next one needs an update
@@ -401,8 +396,8 @@ static void prv_update_hrm_enable_system_cb(void *unused) {
         if (state->expire_utc) {
           // Stop sampling for this subscriber once its lease lapses
           next_check_ticks =
-              MIN(next_check_ticks,
-                  (int64_t)pbl_ms_to_ticks((state->expire_utc - utc_now) * PBL_MSEC_PER_SEC));
+              PBL_MIN(next_check_ticks,
+                      (int64_t)pbl_ms_to_ticks((state->expire_utc - utc_now) * PBL_MSEC_PER_SEC));
         }
         const HRMFeature sub_features = prv_subscriber_allowed_features(state, prefs_allowed);
         if (sub_features == 0) {
@@ -424,7 +419,7 @@ static void prv_update_hrm_enable_system_cb(void *unused) {
         // inherits on-time from another reader or from before a sensor restart.
         if (state->is_due && sensor_on &&
             ((int64_t)(cur_ticks -
-                       MAX(state->due_since_ticks, s_manager_state.sensor_on_since_ticks)) >=
+                       PBL_MAX(state->due_since_ticks, s_manager_state.sensor_on_since_ticks)) >=
              unserved_timeout_ticks)) {
           // The sensor ran a whole serve window without producing a Good-quality reading for
           // this subscriber. Mark it served so it waits out its interval instead of pinning the
@@ -459,7 +454,7 @@ static void prv_update_hrm_enable_system_cb(void *unused) {
           turn_sensor_on = true;
         } else {
           state->is_due = false;
-          next_check_ticks = MIN(next_check_ticks, subscriber_remaining_ticks);
+          next_check_ticks = PBL_MIN(next_check_ticks, subscriber_remaining_ticks);
         }
       }
     }
@@ -470,35 +465,35 @@ static void prv_update_hrm_enable_system_cb(void *unused) {
     const HRMFeature active_features = prv_select_active_path(wanted_features);
 
     if (turn_sensor_on && active_features != 0 && !hrm_permanently_failed) {
-      if (!hrm_is_enabled(HRM)) {
+      if (!hrm_ppg_is_running()) {
         // Sensor is off and a subscriber is due: bring it online.
         PBL_LOG_DBG("Turning on HR sensor (features 0x%x)", active_features);
         prv_sensor_enable(active_features, low_latency_wanted);
       } else if (prv_should_reconfigure(active_features, s_manager_state.active_features,
                                         live_features)) {
         // Restart when the optical path changes (HR <-> SpO2) or the running feature set no longer
-        // fits the subscribers. Both need a fresh hrm_enable with the new set.
+        // fits the subscribers. Both need a fresh start with the new set.
         PBL_LOG_DBG("Restarting HR sensor (0x%x -> 0x%x)", s_manager_state.active_features,
                     active_features);
         prv_sensor_disable();
         prv_sensor_enable(active_features, low_latency_wanted);
       }
-    } else if (!turn_sensor_on && hrm_is_enabled(HRM)) {
+    } else if (!turn_sensor_on && hrm_ppg_is_running()) {
       // Turn off the sensor now
       PBL_LOG_DBG("Turning off HR sensor");
       prv_sensor_disable();
     }
 
-    if (turn_sensor_on && active_features != 0 && !hrm_is_enabled(HRM) &&
+    if (turn_sensor_on && active_features != 0 && !hrm_ppg_is_running() &&
         s_manager_state.enable_failure_count < HRM_MAX_ENABLE_FAILURES) {
       // The enable failed; retry after a backoff rather than busy-looping on SysWorkq
-      next_check_ticks = MIN(next_check_ticks, spin_up_ticks);
-    } else if (serve_pending && hrm_is_enabled(HRM)) {
+      next_check_ticks = PBL_MIN(next_check_ticks, spin_up_ticks);
+    } else if (serve_pending && hrm_ppg_is_running()) {
       // Defer the waiting subscriber even if the driver goes silent
       const uint64_t window_start_ticks =
-          MAX(serve_due_since_ticks, s_manager_state.sensor_on_since_ticks);
-      next_check_ticks =
-          MIN(next_check_ticks, (int64_t)(window_start_ticks - cur_ticks) + unserved_timeout_ticks);
+          PBL_MAX(serve_due_since_ticks, s_manager_state.sensor_on_since_ticks);
+      next_check_ticks = PBL_MIN(
+          next_check_ticks, (int64_t)(window_start_ticks - cur_ticks) + unserved_timeout_ticks);
     }
     prv_arm_update_timer(next_check_ticks);
   }
@@ -569,18 +564,6 @@ static void prv_sys_work_hrm_handler(void *context) {
           continue;
         }
         break;
-#ifdef CONFIG_MFG
-      case HRMEvent_CTR:
-        if (!(state->features & HRMFeature_CTR)) {
-          continue;
-        }
-        break;
-      case HRMEvent_Leakage:
-        if (!(state->features & HRMFeature_Leakage)) {
-          continue;
-        }
-        break;
-#endif
       case HRMEvent_SubscriptionExpiring:
         continue;
     }
@@ -627,22 +610,6 @@ static void prv_populate_hrm_event(PebbleHRMEvent *event, HRMFeature feature, co
       event->spo2.valid_level = data->spo2_valid_level;
       event->spo2.invalid = data->spo2_invalid;
       break;
-#ifdef CONFIG_MFG
-    case HRMFeature_CTR: {
-      HRMCTRData *ctr_data = pbl_zalloc_check(sizeof(HRMCTRData));
-      memcpy(ctr_data->ctr, data->ctr, sizeof(HRMCTRData));
-      event->event_type = HRMEvent_CTR;
-      event->ctr = ctr_data;
-      break;
-    }
-    case HRMFeature_Leakage: {
-      HRMLeakageData *leakage_data = pbl_zalloc_check(sizeof(HRMLeakageData));
-      memcpy(leakage_data->leakage, data->leakage, sizeof(HRMLeakageData));
-      event->event_type = HRMEvent_Leakage;
-      event->leakage = leakage_data;
-      break;
-    }
-#endif
     default:
       pbl_panic();
   }
@@ -837,7 +804,7 @@ void hrm_manager_set_activity_scene(HRMActivityScene scene) {
   s_manager_state.activity_scene = scene;
   // Apply immediately too: if the sensor is already on (e.g. a continuous workout HR session) the
   // algorithm should switch scenes without waiting for the next power cycle.
-  hrm_set_activity_scene(HRM, scene);
+  hrm_ppg_set_scene(scene);
   pbl_mutex_unlock(&s_manager_state.lock);
 }
 
@@ -995,9 +962,9 @@ PBL_SYSCALL(bool, sys_hrm_manager_get_subscription_info, (VAL, HRMSessionRef, se
     if (expire_s) {
       int16_t expire_in_s = 0;
       if (state->expire_utc != 0) {
-        expire_in_s = MAX(0, state->expire_utc - pbl_realtime());
+        expire_in_s = PBL_MAX(0, state->expire_utc - pbl_realtime());
       }
-      *expire_s = MAX(0, expire_in_s);
+      *expire_s = PBL_MAX(0, expire_in_s);
     }
     if (features) {
       *features = state->features;
@@ -1089,7 +1056,7 @@ void hrm_manager_process_cleanup(PebbleTask task, AppInstallId app_id) {
                                       HRM_MANAGER_APP_EXIT_EXPIRATION_SEC);
 }
 
-#if defined(CONFIG_SHELL) && defined(CONFIG_HRM)
+#ifdef CONFIG_SHELL
 #include <errno.h>
 
 #include <pbl/shell/shell.h>
@@ -1161,5 +1128,5 @@ static const struct pbl_shell_cmd sub_hrm[] = {
   PBL_SHELL_SUBCMD_SET_END,
 };
 
-PBL_SHELL_CMD_REGISTER(hrm, sub_hrm, "Heart rate monitor", nullptr);
+PBL_SHELL_SUBCMD_ADD(sub_pebble, hrm, sub_hrm, "Heart rate monitor", nullptr, 0, 0);
 #endif

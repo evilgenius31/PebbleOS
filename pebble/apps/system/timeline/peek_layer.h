@@ -3,13 +3,12 @@
 
 #pragma once
 
-#include <pbl/services/evented_timer.h>
-#include <pbl/services/timeline/timeline_resources.h>
-
+#include <applib/app_timer.h>
 #include <applib/graphics/graphics.h>
 #include <applib/ui/kino/kino_layer.h>
 #include <applib/ui/layer.h>
 #include <applib/ui/text_layer.h>
+#include <pebble/services/timeline/timeline_resources.h>
 
 #define PEEK_LAYER_UNFOLD_DURATION 500
 #define PEEK_LAYER_SCALE_DURATION  300
@@ -39,7 +38,7 @@ typedef struct {
   PeekTextLayer title;
   PeekTextLayer subtitle;
   AppResourceInfo res_info;
-  EventedTimerID hidden_fields_timer;
+  AppTimer *hidden_fields_timer;
   int16_t icon_offset_y;
   int16_t subtitle_margin;
   uint8_t dot_diameter;
