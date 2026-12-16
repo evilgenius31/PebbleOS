@@ -580,14 +580,15 @@ PBL_TEST(swap_layer_touch, dispatch_swipe_right_emits_back) {
   swap_layer_touch_deregister(&fs.swap);
 }
 
-// A left swipe on the notification body is inert: it must not emit SELECT / open the action menu.
-PBL_TEST(swap_layer_touch, dispatch_swipe_left_is_inert) {
+// A left swipe on the notification body emulates SELECT, opening the action menu.
+PBL_TEST(swap_layer_touch, dispatch_swipe_left_emits_select) {
   prv_live_state_setup();
   FakeSwap fs;
   prv_attach_and_register(&fs, 168, 400, false);
 
   prv_swipe(90, 120, 20, 120); // right-to-left = left swipe
-  pbl_test_assert_eq(s_emit_count, 0);
+  pbl_test_assert_eq(s_emit_count, 1);
+  pbl_test_assert_eq(s_last_emit, BUTTON_ID_SELECT);
   pbl_test_assert_eq(s_pop_count, 0);
 
   swap_layer_touch_deregister(&fs.swap);
@@ -620,7 +621,7 @@ PBL_TEST(swap_layer_touch, tap_and_swipe_inert_when_no_current) {
   pbl_test_assert_eq(s_emit_count, 0);
   pbl_test_assert_eq(s_pop_count, 0);
 
-  // A left swipe emulates nothing.
+  // A left swipe (would be SELECT) emulates nothing.
   prv_swipe(90, 120, 20, 120);
   pbl_test_assert_eq(s_emit_count, 0);
   pbl_test_assert_eq(s_pop_count, 0);
